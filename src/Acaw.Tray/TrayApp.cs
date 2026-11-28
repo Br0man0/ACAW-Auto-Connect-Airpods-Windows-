@@ -1,8 +1,11 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using Acaw.Core;
 using Acaw.Core.Config;
 using Acaw.Core.Hosting;
+using Acaw.Core.Panel;
 using Acaw.Core.Switching;
+using Acaw.Panel;
 using Acaw.Windows;
 using Acaw.Windows.Audio;
 using Acaw.Windows.Ble;
@@ -13,9 +16,10 @@ using Timer = System.Windows.Forms.Timer;
 namespace Acaw.Tray;
 
 /// <summary>
-/// L'application de la barre des tâches : une icône et un menu. Ce fichier ne contient aucune règle : la
-/// bascule est décidée par l'hôte, et la configuration (choix des AirPods, relecture de config.json) par le
-/// <see cref="ConfigCoordinator"/>. Ici, on affiche l'état et on transmet les clics.
+/// L'application de la barre des tâches : une icône, le panneau du clic gauche (projet Acaw.Panel, en WPF) et un menu
+/// réduit au clic droit. Ce fichier ne contient aucune règle : la bascule est décidée par l'hôte, la configuration
+/// (choix des AirPods, relecture de config.json) par le <see cref="ConfigCoordinator"/>, et ce qu'il faut afficher par
+/// <see cref="PanelModel"/>. Ici, on affiche l'état et on transmet les clics.
 /// Tout se passe sur le thread de l'interface ; ce qui arrive d'ailleurs (hôte, fichier) y est ramené.
 /// </summary>
 internal sealed class TrayApp : ApplicationContext
@@ -29,22 +33,18 @@ internal sealed class TrayApp : ApplicationContext
     private const int MaxLockedRetries = 10;
 
     private readonly NotifyIcon _icon = new() { Visible = true };
+    // Menu de secours du clic droit ; tout le reste est dans le panneau.
     private readonly ContextMenuStrip _menu = new();
     private readonly ToolStripMenuItem _status = new() { Enabled = false };
-    // Les textes sont posés par ApplyTexts, dans la langue en cours, et refaits quand elle change.
     private readonly ToolStripMenuItem _take = new();
     private readonly ToolStripMenuItem _release = new();
-    private readonly ToolStripMenuItem _airPods = new("AirPods");
-    private readonly ToolStripMenuItem _auto = new() { CheckOnClick = true };
-    private readonly ToolStripMenuItem _startup = new() { CheckOnClick = true };
-    private readonly ToolStripMenuItem _mic = new();
-    private readonly ToolStripMenuItem _language = new("Langue / Language");
-    private readonly ToolStripMenuItem _french = new("Français");
-    private readonly ToolStripMenuItem _english = new("English");
     private readonly ToolStripMenuItem _openLog = new();
     private readonly ToolStripMenuItem _exit = new();
-    private static string MicText => Lang.Pick("Micro des AirPods (appels)", "AirPods microphone (calls)");
+    private readonly PanelHost _panel;
+    private bool _micOn;                 // profil mains libres actif (relu à chaque ouverture du panneau)
     private bool _micBusy;               // activation ou retrait du micro en cours (~3 s)
+    private bool _micTurningOn;          // pendant _micBusy : activation (true) ou retrait (false)
+    private bool _startupOn;             // raccourci de démarrage présent (relu à chaque ouverture du panneau)
     private Action? _balloonAction;      // ce que fait un clic sur la notification affichée
     private readonly Control _ui = new(); // sert à revenir sur le thread de l'interface depuis l'hôte ou le fichier
     private readonly StartupShortcut _startupShortcut = StartupShortcut.ForCurrentUser(Application.ExecutablePath);
@@ -61,12 +61,15 @@ internal sealed class TrayApp : ApplicationContext
     public TrayApp()
     {
         _ui.CreateControl();
-        BuildMenu();
+        _panel = new PanelHost(Headsets);
+        _startupOn = ReadStartup();
 
         _coordinator = new ConfigCoordinator(new FileConfigSource(ConfigStore.DefaultPath), new WindowsHeadsetCatalog(),
                                              new AdaptersFactory(), FileLog.Write);
         _coordinator.Changed += OnCoordinatorChanged;
         _coordinator.Notice += message => ShowBalloon("ACAW", message, ToolTipIcon.Info);
+        BuildMenu();
+        WirePanel();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         Lang.Changed += OnLanguageChanged;
 
@@ -81,7 +84,7 @@ internal sealed class TrayApp : ApplicationContext
             FileLog.Write(Lang.Pick($"Surveillance de config.json impossible : {e.Message}", $"Cannot watch config.json: {e.Message}"));
         }
 
-        // « acaw quit » (l'installateur) demande un arrêt propre : comme le menu « Quitter ».
+        // « acaw quit » (l'installateur) demande un arrêt propre : comme « Quitter ».
         _quit = new QuitSignal().Listen();
         _quitWait = ThreadPool.RegisterWaitForSingleObject(_quit, (_, _) => _ui.BeginInvoke(ExitThread),
                                                            null, Timeout.Infinite, executeOnlyOnce: true);
@@ -105,6 +108,7 @@ internal sealed class TrayApp : ApplicationContext
             _watcher?.Dispose(); // d'abord : plus aucune relecture ne doit arriver pendant l'arrêt
             _retry.Dispose();
             _lockedRetry.Dispose();
+            _panel.Dispose();
             _coordinator.Dispose();
             _icon.Visible = false;
             _icon.Dispose();
@@ -118,16 +122,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         _take.Click += (_, _) => _coordinator.Host?.Request(new TakeRequested());
         _release.Click += (_, _) => _coordinator.Host?.Request(new ReleaseRequested());
-        // Click et non CheckedChanged : cocher la case par le code (à l'affichage) ne doit rien déclencher.
-        _auto.Click += (_, _) => SetAutoSwitch(_auto.Checked);
-        _startup.Click += (_, _) => SetStartup(_startup.Checked);
-        _airPods.DropDownItems.Add("…"); // sans élément, Windows n'affiche pas la flèche du sous-menu
-        _airPods.DropDownOpening += (_, _) => FillAirPodsMenu();
-        _mic.Click += (_, _) => ToggleMicrophone(!_mic.Checked);
-        _french.Click += (_, _) => Safely(() => _coordinator.SetLanguage(AppLanguage.French));
-        _english.Click += (_, _) => Safely(() => _coordinator.SetLanguage(AppLanguage.English));
-        _language.DropDownItems.AddRange([_french, _english]);
-        _openLog.Click += (_, _) => OpenLog();
+        _openLog.Click += (_, _) => Safely(OpenLog);
         _exit.Click += (_, _) => ExitThread();
         // Pas d'effacement à la fermeture : sous Windows 11, une bulle expirée reste dans le centre de
         // notifications (Win + N) et peut être cliquée plus tard. Seule la notification suivante la remplace.
@@ -137,6 +132,8 @@ internal sealed class TrayApp : ApplicationContext
             _balloonAction = null;
             if (action is not null) Safely(action);
         };
+        // Clic gauche : le panneau. Le clic droit garde le menu (ContextMenuStrip, géré par WinForms).
+        _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Safely(_panel.Toggle); };
 
         _menu.Items.AddRange(
         [
@@ -145,21 +142,14 @@ internal sealed class TrayApp : ApplicationContext
             _take,
             _release,
             new ToolStripSeparator(),
-            _airPods,
-            _mic,
-            _auto,
-            _startup,
-            _language,
             _openLog,
-            new ToolStripSeparator(),
             new ToolStripMenuItem($"ACAW {AppInfo.Version}") { Enabled = false },
             _exit,
         ]);
         _menu.Opening += (_, _) =>
         {
-            _startup.Checked = _startupShortcut.IsEnabled;
+            _panel.Hide();
             if (_coordinator.Host is null) RefreshConfig(); // les AirPods viennent peut-être d'être appairés
-            ShowMicrophoneState();
         };
 
         _icon.ContextMenuStrip = _menu;
@@ -169,19 +159,38 @@ internal sealed class TrayApp : ApplicationContext
         _status.Text = Lang.Pick("Démarrage…", "Starting…");
     }
 
-    // Tous les textes fixes du menu, dans la langue en cours. Ceux qui dépendent de l'état (statut, info-bulle) sont
-    // refaits par Render.
+    // Chaque clic du panneau appelle ce que faisait l'ancien menu. Toujours protégé : une erreur ne doit pas fermer ACAW.
+    private void WirePanel()
+    {
+        _panel.Opening += () =>
+        {
+            _startupOn = ReadStartup();
+            if (_coordinator.Host is null) RefreshConfig(); // les AirPods viennent peut-être d'être appairés
+            ReadMicrophoneState();
+            Render();
+        };
+        _panel.Error += e => FileLog.Write(Lang.Pick($"Erreur inattendue dans le panneau : {e}", $"Unexpected error in the panel: {e}"));
+        _panel.TakeClicked += () => Safely(() => _coordinator.Host?.Request(new TakeRequested()));
+        _panel.ReleaseClicked += () => Safely(() => _coordinator.Host?.Request(new ReleaseRequested()));
+        _panel.AutoToggled += on => Safely(() => SetAutoSwitch(on));
+        _panel.MicToggled += on => Safely(() => ToggleMicrophone(on));
+        _panel.StartupToggled += on => Safely(() => SetStartup(on));
+        _panel.HeadsetChosen += headset => Safely(() => _coordinator.Choose(headset));
+        _panel.LanguageChosen += language => Safely(() => _coordinator.SetLanguage(language));
+        _panel.NoiseChosen += _ => { }; // contrôle du bruit : arrive avec le canal AAP du service (W2)
+        _panel.BluetoothClicked += () => Safely(() => OpenShell("ms-settings:bluetooth"));
+        _panel.OpenLogClicked += () => Safely(OpenLog);
+        _panel.OpenConfigClicked += () => Safely(OpenConfig);
+        _panel.QuitClicked += ExitThread;
+    }
+
+    // Les textes fixes du menu, dans la langue en cours. Ceux qui dépendent de l'état sont refaits par Render.
     private void ApplyTexts()
     {
         _take.Text = Lang.Pick("Amener sur ce PC", "Bring to this PC");
         _release.Text = Lang.Pick("Rendre à l'iPhone", "Give back to the iPhone");
-        _auto.Text = Lang.Pick("Bascule automatique", "Automatic switching");
-        _startup.Text = Lang.Pick("Démarrer avec Windows", "Start with Windows");
-        if (!_micBusy) _mic.Text = MicText;
         _openLog.Text = Lang.Pick("Ouvrir le journal", "Open the log");
         _exit.Text = Lang.Pick("Quitter", "Quit");
-        _french.Checked = Lang.Current == AppLanguage.French;
-        _english.Checked = Lang.Current == AppLanguage.English;
     }
 
     // Peut être levé depuis un autre thread : tout est ramené sur celui de l'interface.
@@ -200,26 +209,11 @@ internal sealed class TrayApp : ApplicationContext
             FileLog.Write(Lang.Pick("config.json reste verrouillé : relu à la prochaine modification", "config.json stays locked: re-read on the next change"));
     });
 
-    // Le sous-menu « AirPods » est rempli à chaque ouverture : un casque a pu être appairé entre-temps.
-    private void FillAirPodsMenu() => Safely(() =>
-    {
-        _airPods.DropDownItems.Clear();
-        var candidates = _coordinator.Candidates();
-        if (candidates.Count == 0)
-            _airPods.DropDownItems.Add(new ToolStripMenuItem(Lang.Pick("Aucun AirPods appairé à ce PC", "No AirPods paired with this PC")) { Enabled = false });
-        foreach (var headset in candidates)
-        {
-            var item = new ToolStripMenuItem(headset.Name)
-            {
-                Checked = AirPodsPicker.SameMac(headset.Mac, _coordinator.Config?.Mac),
-            };
-            item.Click += (_, _) => Safely(() => _coordinator.Choose(headset));
-            _airPods.DropDownItems.Add(item);
-        }
-        _airPods.DropDownItems.Add(new ToolStripSeparator());
-        _airPods.DropDownItems.Add(new ToolStripMenuItem(Lang.Pick("Paramètres Bluetooth…", "Bluetooth settings…"), null, (_, _) =>
-            Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true })));
-    });
+    // La sous-page « AirPods pilotés » relit la liste à chaque ouverture : un casque a pu être appairé entre-temps.
+    private IReadOnlyList<HeadsetChoice> Headsets() =>
+        _coordinator.Candidates()
+                    .Select(h => new HeadsetChoice(h, AirPodsPicker.SameMac(h.Mac, _coordinator.Config?.Mac)))
+                    .ToList();
 
     // Nouvel hôte, ou plus d'hôte : on écoute le bon, et on met l'affichage à jour.
     private void OnCoordinatorChanged()
@@ -234,6 +228,7 @@ internal sealed class TrayApp : ApplicationContext
             {
                 FileLog.Write(Lang.Pick($"ACAW démarré pour {_coordinator.Config!.Name}", $"ACAW started for {_coordinator.Config!.Name}"));
                 WarnIfHandsFree(_coordinator.Config.Mac!);
+                ReadMicrophoneState();
             }
         }
         Render();
@@ -259,21 +254,20 @@ internal sealed class TrayApp : ApplicationContext
         if (_coordinator.Config?.Microphone == true) return; // activé exprès depuis ACAW : pas d'avertissement
         ShowBalloon(Lang.Pick("ACAW : bascules lentes", "ACAW: slow switching"),
             Lang.Pick("Le micro des AirPods (profil « mains libres ») est actif : chaque bascule prend ~10 s au lieu de 2. " +
-                      "Clique ici pour le retirer, ou garde-le pour les appels (menu → Micro des AirPods).",
+                      "Clique ici pour le retirer, ou garde-le pour les appels (panneau → Micro).",
                       "The AirPods microphone (hands-free profile) is on: each switch takes ~10 s instead of 2. " +
-                      "Click here to turn it off, or keep it for calls (menu → AirPods microphone)."),
+                      "Click here to turn it off, or keep it for calls (panel → Mic)."),
             ToolTipIcon.Warning, onClick: () => ToggleMicrophone(on: false));
     }
 
-    // La case reflète l'état réel du profil (il a pu être changé dans les propriétés Bluetooth de Windows).
-    private void ShowMicrophoneState()
+    // La tuile reflète l'état réel du profil (il a pu être changé dans les propriétés Bluetooth de Windows).
+    private void ReadMicrophoneState()
     {
         if (_micBusy) return;
         string? mac = _coordinator.Host is null ? null : _coordinator.Config?.Mac;
-        _mic.Enabled = mac is not null;
         try
         {
-            _mic.Checked = mac is not null && HandsFreeProfile.IsEnabled(mac);
+            _micOn = mac is not null && HandsFreeProfile.IsEnabled(mac);
         }
         catch (Exception e)
         {
@@ -285,12 +279,15 @@ internal sealed class TrayApp : ApplicationContext
     // que Windows provoque pendant ce temps ne sont pas une perte des AirPods (pas de pause, pas de relâche).
     private void ToggleMicrophone(bool on)
     {
-        if (_micBusy || _coordinator.Config?.Mac is not { } mac) return;
+        if (_micBusy || _coordinator.Config?.Mac is not { } mac)
+        {
+            Render(); // la tuile reprend son état réel
+            return;
+        }
         var host = _coordinator.Host;
         _micBusy = true;
-        _mic.Enabled = false;
-        _mic.Text = on ? Lang.Pick("Micro des AirPods : activation…", "AirPods microphone: turning on…")
-                       : Lang.Pick("Micro des AirPods : retrait…", "AirPods microphone: turning off…");
+        _micTurningOn = on;
+        Render();
         FileLog.Write(on ? Lang.Pick("Micro des AirPods : activation demandée", "AirPods microphone: turning on requested")
                          : Lang.Pick("Micro des AirPods : retrait demandé", "AirPods microphone: turning off requested"));
         host?.BeginProfileChange();
@@ -299,19 +296,21 @@ internal sealed class TrayApp : ApplicationContext
         {
             host?.EndProfileChange();
             _micBusy = false;
-            _mic.Text = MicText;
-            _mic.Enabled = true;
             if (task.Exception is { } e)
             {
                 FileLog.Write(Lang.Pick($"Micro des AirPods : erreur {e.InnerException}", $"AirPods microphone: error {e.InnerException}"));
                 ShowBalloon("ACAW", Lang.Pick("Changement du micro impossible (détail dans le journal).",
                                               "Could not change the microphone (details in the log)."), ToolTipIcon.Warning);
+                ReadMicrophoneState();
+                Render();
                 return;
             }
             var outcome = task.Result;
             FileLog.Write(Lang.Pick($"Micro des AirPods : {outcome.Result} (code Windows {outcome.Code})",
                                     $"AirPods microphone: {outcome.Result} (Windows code {outcome.Code})"));
             if (outcome.Succeeded) Safely(() => _coordinator.SetMicrophone(on));
+            ReadMicrophoneState();
+            Render();
             ShowBalloon("ACAW", HandsFreeProfile.Describe(outcome.Result, on),
                         outcome.Succeeded ? ToolTipIcon.Info : ToolTipIcon.Warning);
         }));
@@ -331,28 +330,37 @@ internal sealed class TrayApp : ApplicationContext
     private void Render()
     {
         var host = _coordinator.Host;
-        if (host is null)
+        var config = _coordinator.Config;
+        bool auto = config?.AutoSwitch ?? true; // à jour tout de suite, contrairement à l'hôte (sa file)
+        var model = PanelModel.From(new PanelInput
         {
-            // ACAW ne peut pas fonctionner : on garde l'icône (AirPods, journal, Quitter) et on dit pourquoi.
-            string why = _coordinator.Problem ?? Lang.Pick("Non configuré", "Not configured");
-            _status.Text = why;
-            _icon.Text = why.Length <= 127 ? why : why[..127];
-            _icon.Icon = TrayIcons.Unavailable;
-            _take.Enabled = _release.Enabled = _auto.Enabled = false;
-            return;
-        }
+            State = host?.State,
+            AutoSwitch = auto,
+            Problem = _coordinator.Problem,
+            HeadsetName = host is null ? null : config?.Name,
+            MicOn = _micOn,
+            MicBusy = _micBusy,
+            MicTurningOn = _micTurningOn,
+            StartupOn = _startupOn,
+            NoiseSupported = false, // canal AAP du service : phase W2
+            Language = LanguageSetting(config?.Language),
+        });
 
-        var state = host.State;
-        bool auto = _coordinator.Config?.AutoSwitch ?? true; // à jour tout de suite, contrairement à l'hôte (sa file)
-        string text = TrayIcons.Describe(state, auto);
-        _status.Text = text;
-        _icon.Text = text.Length <= 127 ? text : text[..127]; // limite de Windows pour l'info-bulle
-        _icon.Icon = TrayIcons.For(state, auto);
-        _auto.Enabled = true;
-        _auto.Checked = auto;
-        _take.Enabled = state is SwitchState.Away or SwitchState.Lost or SwitchState.Releasing;
-        _release.Enabled = state is SwitchState.OnWindows or SwitchState.Switching;
+        _status.Text = model.StatusText;
+        _icon.Text = model.StatusText.Length <= 127 ? model.StatusText : model.StatusText[..127]; // limite de Windows
+        _icon.Icon = host is null ? TrayIcons.Unavailable : TrayIcons.For(host.State, auto);
+        _take.Enabled = model.CanTake;
+        _release.Enabled = model.CanRelease;
+        _panel.Update(model);
     }
+
+    // Le réglage Language de config.json : « fr », « en », ou vide (= la langue de Windows).
+    private static AppLanguage? LanguageSetting(string? code) => code?.Trim().ToLowerInvariant() switch
+    {
+        "fr" => AppLanguage.French,
+        "en" => AppLanguage.English,
+        _ => null,
+    };
 
     private void SetAutoSwitch(bool on)
     {
@@ -365,6 +373,18 @@ internal sealed class TrayApp : ApplicationContext
         e is UnauthorizedAccessException or System.Security.SecurityException or IOException
           or System.Runtime.InteropServices.COMException or InvalidCastException;
 
+    private bool ReadStartup()
+    {
+        try
+        {
+            return _startupShortcut.IsEnabled;
+        }
+        catch (Exception e) when (IsStartupFailure(e))
+        {
+            return false;
+        }
+    }
+
     private void SetStartup(bool enabled)
     {
         try
@@ -373,9 +393,10 @@ internal sealed class TrayApp : ApplicationContext
         }
         catch (Exception e) when (IsStartupFailure(e))
         {
-            _startup.Checked = _startupShortcut.IsEnabled;
             ShowBalloon("ACAW", Lang.Pick($"Réglage impossible : {e.Message}", $"Setting failed: {e.Message}"), ToolTipIcon.Warning);
         }
+        _startupOn = ReadStartup();
+        Render();
     }
 
     // Levé sur un thread de Windows : ramené sur celui de l'interface, où vit le coordinateur.
@@ -402,8 +423,31 @@ internal sealed class TrayApp : ApplicationContext
     private static void OpenLog()
     {
         if (!File.Exists(FileLog.Path)) FileLog.Write(Lang.Pick("Journal créé", "Log created"));
-        Process.Start(new ProcessStartInfo(FileLog.Path) { UseShellExecute = true });
+        OpenShell(FileLog.Path);
     }
+
+    // config.json s'ouvre avec l'éditeur associé aux .json ; s'il n'y en a pas, avec le Bloc-notes.
+    private void OpenConfig()
+    {
+        string path = ConfigStore.DefaultPath;
+        if (!File.Exists(path))
+        {
+            ShowBalloon("ACAW", Lang.Pick("config.json n'existe pas encore : il sera créé au premier réglage.",
+                                          "config.json does not exist yet: it will be created by the first setting."), ToolTipIcon.Info);
+            return;
+        }
+        try
+        {
+            OpenShell(path);
+        }
+        catch (Win32Exception)
+        {
+            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = true });
+        }
+    }
+
+    private static void OpenShell(string target) =>
+        Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
 
     /// <summary>Crée les branchements Windows et l'hôte pour une configuration (port du coordinateur).</summary>
     private sealed class AdaptersFactory : IAcawServiceFactory

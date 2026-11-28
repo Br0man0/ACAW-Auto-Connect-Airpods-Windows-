@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Le panneau d'ACAW (clic gauche sur l'icône), dessiné en WPF (ADR-0007). Projet à part : WPF et WinForms ont des
+    classes de même nom (Application, Control, Timer…), et acaw-tray reste en WinForms. acaw-tray n'utilise que la
+    façade PanelHost, qui n'expose aucun type WPF.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+    <!-- WinForms seulement pour ElementHost.EnableModelessKeyboardInterop (clavier dans une fenêtre WPF ouverte depuis
+         la boucle WinForms d'acaw-tray) et Screen (l'écran du curseur). -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- Le code généré par LibraryImport (appels à dwmapi.dll) manipule des pointeurs. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Pas de « using » global WinForms : ses noms masqueraient ceux de WPF. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <InternalsVisibleTo Include="Acaw.Panel.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Acaw.Core\Acaw.Core.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Acaw.Windows\Acaw.Windows.csproj" />
+    <ProjectReference Include="..\Acaw.Panel\Acaw.Panel.csproj" />
   </ItemGroup>
 
 </Project>

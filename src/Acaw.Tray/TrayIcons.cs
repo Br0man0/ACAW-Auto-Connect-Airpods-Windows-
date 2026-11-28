@@ -27,19 +27,6 @@ internal static class TrayIcons
     /// <summary>ACAW ne peut pas fonctionner (non configuré, AirPods introuvables…).</summary>
     public static Icon Unavailable => Draw(LightGrey, manual: false);
 
-    public static string Describe(SwitchState state, bool autoSwitch)
-    {
-        string where = state switch
-        {
-            SwitchState.OnWindows => Lang.Pick("AirPods sur ce PC", "AirPods on this PC"),
-            SwitchState.Switching => Lang.Pick("Connexion des AirPods…", "Connecting the AirPods…"),
-            SwitchState.Releasing => Lang.Pick("AirPods rendus…", "Giving the AirPods back…"),
-            SwitchState.Lost => Lang.Pick("AirPods pris par un autre appareil", "AirPods taken by another device"),
-            _ => Lang.Pick("AirPods ailleurs ou libres", "AirPods elsewhere or idle"),
-        };
-        return autoSwitch ? where : $"{where} · {Lang.Pick("bascule manuelle", "manual switching")}";
-    }
-
     private static Icon Draw(Color color, bool manual)
     {
         if (Cache.TryGetValue((color, manual), out var icon)) return icon;

@@ -203,8 +203,8 @@ int HandsFree(string? action)
     // acaw-tray, lui, ignore les coupures du lien pendant la bascule ; depuis ici, il ne le sait pas.
     if (Process.GetProcessesByName("acaw-tray").Length > 0)
         Console.WriteLine(Lang.Pick(
-            "Conseil : ACAW tourne ; la case « Micro des AirPods » de son menu évite qu'il prenne les coupures pour une perte.",
-            "Tip: ACAW is running; its \"AirPods microphone\" menu item keeps it from mistaking the drop-outs for a loss."));
+            "Conseil : ACAW tourne ; la tuile « Micro » de son panneau évite qu'il prenne les coupures pour une perte.",
+            "Tip: ACAW is running; its \"Mic\" panel tile keeps it from mistaking the drop-outs for a loss."));
     Console.Write(on ? Lang.Pick("Activation du micro (~3 s)… ", "Turning the microphone on (~3 s)… ")
                      : Lang.Pick("Retrait du micro (~3 s)… ", "Turning the microphone off (~3 s)… "));
     var outcome = HandsFreeProfile.SetEnabled(config.Mac!, on);
@@ -381,8 +381,8 @@ int Status()
     Console.WriteLine($"AirPods : {ep.Name} ({Lang.Pick("modèle", "model")} {config.ModelId})");
     Console.WriteLine($"{Lang.Pick("Sur ce PC", "On this PC")} : {Describe(BluetoothAudio.GetState(ep.Id))}");
     Console.WriteLine(HandsFreeProfile.IsEnabled(config.Mac!)
-        ? Lang.Pick("Profil mains libres : ACTIF → bascules lentes (10 s). Pour le retirer : menu de l'icône ACAW → Micro des AirPods, ou « acaw handsfree off »",
-                    "Hands-free profile: ON → slow switching (10 s). To turn it off: ACAW icon menu → AirPods microphone, or \"acaw handsfree off\"")
+        ? Lang.Pick("Profil mains libres : ACTIF → bascules lentes (10 s). Pour le retirer : panneau d'ACAW (clic sur l'icône) → tuile Micro, ou « acaw handsfree off »",
+                    "Hands-free profile: ON → slow switching (10 s). To turn it off: ACAW panel (click the icon) → Mic tile, or \"acaw handsfree off\"")
         : Lang.Pick("Profil mains libres : retiré (bien)", "Hands-free profile: off (good)"));
 
     if (config.ModelNumber is not { } model) return 0;

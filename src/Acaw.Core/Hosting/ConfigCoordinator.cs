@@ -114,13 +114,13 @@ public sealed class ConfigCoordinator(IConfigSource source, IHeadsetCatalog cata
             Report(pick.Reason == PickReason.Replaced
                 ? Lang.Pick($"Les AirPods configurés ne sont plus appairés : ACAW pilote maintenant {chosen.Name}.",
                             $"The configured AirPods are no longer paired: ACAW now drives {chosen.Name}.")
-                : Lang.Pick($"ACAW pilote {chosen.Name}. Pour en changer : menu de l'icône → AirPods.",
-                            $"ACAW drives {chosen.Name}. To change: icon menu → AirPods."));
+                : Lang.Pick($"ACAW pilote {chosen.Name}. Pour en changer : clic sur l'icône → AirPods pilotés.",
+                            $"ACAW drives {chosen.Name}. To change: click the icon → Controlled AirPods."));
         }
         else if (pick.Reason == PickReason.Orphan)
         {
-            Report(Lang.Pick($"{next.Name} n'est plus appairé à ce PC. Choisis tes AirPods dans le menu de l'icône.",
-                             $"{next.Name} is no longer paired with this PC. Choose your AirPods in the icon menu."));
+            Report(Lang.Pick($"{next.Name} n'est plus appairé à ce PC. Choisis tes AirPods : clic sur l'icône → AirPods pilotés.",
+                             $"{next.Name} is no longer paired with this PC. Choose your AirPods: click the icon → Controlled AirPods."));
         }
         else if (pick.Reason == PickReason.Configured
                  && paired.FirstOrDefault(h => AirPodsPicker.SameMac(h.Mac, next.Mac)) is { HasReadableName: true } same
@@ -142,8 +142,8 @@ public sealed class ConfigCoordinator(IConfigSource source, IHeadsetCatalog cata
                 return true;
             }
             string why = pick.Reason == PickReason.Several
-                ? Lang.Pick("Plusieurs AirPods sont appairés : choisis les tiens dans le menu de l'icône → AirPods.",
-                            "Several AirPods are paired: choose yours in the icon menu → AirPods.")
+                ? Lang.Pick("Plusieurs AirPods sont appairés : choisis les tiens : clic sur l'icône → AirPods pilotés.",
+                            "Several AirPods are paired: choose yours: click the icon → Controlled AirPods.")
                 : Lang.Pick("Aucun AirPods appairé à ce PC. Appaire-les dans les paramètres Bluetooth de Windows.",
                             "No AirPods paired with this PC. Pair them in the Windows Bluetooth settings.");
             Report(Host is null ? why : $"{why} {KeptPrevious}");
@@ -187,15 +187,16 @@ public sealed class ConfigCoordinator(IConfigSource source, IHeadsetCatalog cata
     }
 
     /// <summary>
-    /// Le menu Langue : appliquée tout de suite (les textes affichés se refont sur <see cref="Lang.Changed"/>) et
-    /// enregistrée. Sans effet sur l'hôte.
+    /// Le choix de la langue (panneau → Paramètres supplémentaires) : appliquée tout de suite (les textes affichés se
+    /// refont sur <see cref="Lang.Changed"/>) et enregistrée. <c>null</c> = suivre la langue de Windows : le réglage
+    /// est vidé, comme avec « acaw language auto ». Sans effet sur l'hôte.
     /// </summary>
-    public void SetLanguage(AppLanguage language)
+    public void SetLanguage(AppLanguage? language)
     {
-        string code = Lang.Code(language);
+        string? code = language is { } chosen ? Lang.Code(chosen) : null;
         if (Config is not null) Config = Config with { Language = code }; // avant l'écriture, comme SetAutoSwitch
         TrySave(ReadForUpdate() with { Language = code });
-        Lang.Current = language;
+        Lang.Current = language ?? Lang.FromWindows();
     }
 
     public void Dispose()
