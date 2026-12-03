@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using Acaw.Core.Audio;
 using Acaw.Core.Config;
+using Acaw.Core.Ears;
 using Acaw.Core.Switching;
 
 namespace Acaw.Core.Hosting;
@@ -50,6 +51,8 @@ public sealed class AcawHost : IDisposable
     private readonly ISpeakers _speakers;
     private readonly IAirPodsRadar _radar;
     private readonly IRadioLink? _link;     // facultatif : sans lui, la coupure du son a une limite fixe (R7)
+    private readonly IEarSensor? _ears;     // facultatif : sans service ACAW, pas de pause au retrait (W3)
+    private EarReading? _earReading;         // dernier état des oreilles transmis à la machine
     private readonly TimeProvider _time;
     private readonly Action<string> _log;
     private readonly SwitchStateMachine _machine;
@@ -70,17 +73,20 @@ public sealed class AcawHost : IDisposable
     private long _lastSeenPost;              // anti-inondation des annonces BLE (horodatage)
     private volatile int _state = (int)SwitchState.Away;
     private volatile bool _autoSwitch;
-    private bool _speakersRestored;          // rétablissement de sécurité fait au premier démarrage
+    private volatile bool _pauseOnRemoval;
+    private bool _speakersRestored;         // rétablissement de sécurité fait au premier démarrage
 
     public AcawHost(AcawConfig config, IHeadsetPort headset, IMediaPort media, ISoundMeter meter,
                     ISpeakers speakers, IAirPodsRadar radar, TimeProvider time, Action<string> log,
-                    IRadioLink? link = null)
+                    IRadioLink? link = null, IEarSensor? ears = null)
     {
         _link = link;
+        _ears = ears;
         _options = config.Switching;
         _autoSwitch = config.AutoSwitch;
+        _pauseOnRemoval = config.PauseOnRemoval;
         (_headset, _media, _meter, _speakers, _radar, _time, _log) = (headset, media, meter, speakers, radar, time, log);
-        _machine = new SwitchStateMachine(_options, time, automatic: config.AutoSwitch);
+        _machine = new SwitchStateMachine(_options, time, automatic: config.AutoSwitch, pauseOnRemoval: config.PauseOnRemoval);
         _tracker = new AudioActivityTracker(_options, time);
     }
 
@@ -89,8 +95,18 @@ public sealed class AcawHost : IDisposable
 
     public bool AutoSwitch => _autoSwitch;
 
+    public bool PauseOnRemoval => _pauseOnRemoval;
+
+    /// <summary>Dernier état des oreilles traité par l'hôte (null = inconnu), lisible depuis n'importe quel thread.</summary>
+    public EarReading? Ears => Volatile.Read(ref _earsShown);
+
+    private EarReading? _earsShown;
+
     /// <summary>Levé après chaque changement d'état, depuis le thread de l'hôte.</summary>
     public event Action<SwitchState>? StateChanged;
+
+    /// <summary>Levé quand <see cref="Ears"/> change, depuis le thread de l'hôte (pour le panneau).</summary>
+    public event Action? EarsUpdated;
 
     /// <summary>
     /// Branche les ports et lance le battement. Avec <paramref name="background"/> à false (tests), rien ne
@@ -103,6 +119,7 @@ public sealed class AcawHost : IDisposable
         _radar.AirPodsSeen += OnAirPodsSeen;
         _radar.Stopped += OnRadarStopped;
         if (_link is not null) _link.StateChanged += OnLinkChanged;
+        if (_ears is not null) _ears.Changed += OnEarsChanged;
         Enqueue(new Sync());
         _heartbeat = _time.CreateTimer(_ => Enqueue(new Heartbeat()), null, HeartbeatInterval, HeartbeatInterval);
         if (background) _loop = Task.Run(RunAsync);
@@ -113,6 +130,9 @@ public sealed class AcawHost : IDisposable
 
     /// <summary>Suspend ou reprend la bascule automatique.</summary>
     public void SetAutoSwitch(bool on) => Enqueue(new SetAuto(on));
+
+    /// <summary>Active ou coupe la pause au retrait d'un écouteur (W3).</summary>
+    public void SetPauseOnRemoval(bool on) => Enqueue(new SetEarPause(on));
 
     /// <summary>À appeler au réveil de la veille : tout est relu et l'écoute BLE relancée (risque R6).</summary>
     public void OnResumed() => Enqueue(new Sync());
@@ -176,6 +196,7 @@ public sealed class AcawHost : IDisposable
         _radar.AirPodsSeen -= OnAirPodsSeen;
         _radar.Stopped -= OnRadarStopped;
         if (_link is not null) _link.StateChanged -= OnLinkChanged;
+        if (_ears is not null) _ears.Changed -= OnEarsChanged;
         _radar.Stop();
     }
 
@@ -249,6 +270,15 @@ public sealed class AcawHost : IDisposable
                 Feed(_tracker.OnMediaPlaying(_media.IsPlaying));
                 Feed([new AutomaticChanged(on)]);
                 break;
+            case SetEarPause(var on):
+                _pauseOnRemoval = on;
+                Log(on ? Lang.Pick("Pause au retrait d'un écouteur activée", "Pause on bud removal on")
+                       : Lang.Pick("Pause au retrait d'un écouteur désactivée", "Pause on bud removal off"));
+                Feed([new PauseOnRemovalChanged(on)]);
+                break;
+            case EarsRead:
+                ApplyEars(ReadEars());
+                break;
             case Sync:
                 Log(Lang.Pick("Synchronisation avec l'état réel", "Syncing with the actual state"));
                 if (!_speakersRestored)
@@ -261,9 +291,34 @@ public sealed class AcawHost : IDisposable
                 Feed([new Started()]);
                 CheckHeadset();
                 Feed(_tracker.OnMediaPlaying(_media.IsPlaying));
+                if (_ears is not null) ApplyEars(ReadEars());
                 StartRadar();
                 break;
         }
+    }
+
+    // Un capteur qui échoue vaut « inconnu » : il ne décide alors jamais rien.
+    private EarReading? ReadEars()
+    {
+        try
+        {
+            return _ears!.Current;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // Seul un vrai changement atteint la machine et le journal.
+    private void ApplyEars(EarReading? reading)
+    {
+        if (reading == _earReading) return;
+        _earReading = reading;
+        Volatile.Write(ref _earsShown, reading);
+        Log(Lang.Pick("Oreilles : ", "Ears: ") + (reading?.Describe() ?? Lang.Pick("inconnu", "unknown")));
+        Feed([new EarsChanged(reading)]);
+        EarsUpdated?.Invoke();
     }
 
     private void CheckHeadset()
@@ -398,6 +453,7 @@ public sealed class AcawHost : IDisposable
                 case SwitchCommand.Reconnect: _headset.Connect(); break;
                 case SwitchCommand.Disconnect: _headset.Disconnect(); break;
                 case SwitchCommand.PauseMedia: _media.PauseAll(); break;
+                case SwitchCommand.ResumeMedia: _media.ResumePaused(); break;
                 case SwitchCommand.MuteSpeakers: _speakers.Mute(); break;
                 case SwitchCommand.UnmuteSpeakers: _speakers.Unmute(); break;
             }
@@ -419,6 +475,9 @@ public sealed class AcawHost : IDisposable
 
     private void OnLinkChanged(LinkState state) => Enqueue(new LinkChanged(state));
 
+    // On relit l'état au traitement plutôt que de croire le message (même raison que MediaChanged).
+    private void OnEarsChanged() => Enqueue(new EarsRead());
+
     // Les AirPods émettent ~1 annonce par seconde, et l'écoute peut en recevoir plusieurs d'un coup :
     // une seule par seconde suffit à la machine pour savoir qu'ils sont éveillés.
     private void OnAirPodsSeen()
@@ -439,6 +498,8 @@ public sealed class AcawHost : IDisposable
     private sealed record LinkChanged(LinkState State) : Input;
     private sealed record RadarStopped : Input;
     private sealed record SetAuto(bool On) : Input;
+    private sealed record SetEarPause(bool On) : Input;
+    private sealed record EarsRead : Input;
     private sealed record Sync : Input;
     private sealed record ProfileChange(bool Starting) : Input;
 }

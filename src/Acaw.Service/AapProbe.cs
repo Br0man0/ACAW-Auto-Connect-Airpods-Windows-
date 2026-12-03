@@ -2,13 +2,16 @@ using System.Collections.Concurrent;
 using Acaw.Bluetooth.Aap;
 using Acaw.Bluetooth.Hci;
 using Acaw.Bluetooth.Proxy;
+using Reading = Acaw.Core.Ears.EarReading;
+using Place = Acaw.Core.Ears.BudPlace;
 
 namespace Acaw.Service;
 
 /// <summary>
 /// La sonde AAP de la phase W2 : dès que les AirPods sont connectés et chiffrés, elle ouvre le canal AAP, fait la
 /// poignée de main, s'abonne aux notifications, et écrit au journal ce qu'ils disent (oreilles, batterie). Elle tourne
-/// sur son propre fil, pour ne jamais retenir les tuyaux USB. En W3, l'icône d'ACAW prendra le relais.
+/// sur son propre fil, pour ne jamais retenir les tuyaux USB. En W3, elle publie les oreilles pour l'icône
+/// (<see cref="EarBroadcaster"/>).
 /// </summary>
 /// <remarks>Aucune demande de clés (opcode 0x30) : rien de secret ne passe, donc rien de secret au journal.</remarks>
 internal sealed class AapProbe : IDisposable
@@ -57,6 +60,7 @@ internal sealed class AapProbe : IDisposable
     {
         _inbox.CompleteAdding();
         _thread.Join(TimeSpan.FromSeconds(2));
+        EarBroadcaster.Announce(null); // fin de session (Bluetooth coupé, veille, arrêt) : on ne sait plus
     }
 
     private void Loop()
@@ -84,7 +88,7 @@ internal sealed class AapProbe : IDisposable
                 _sessions[address] = new Session { Phase = Phase.WaitingToOpen, Due = DateTime.UtcNow + OpenDelay };
                 break;
             case LinkDown(_, var address, var reason) when BluetoothRegistry.IsAirPods(address):
-                _sessions.Remove(address);
+                if (_sessions.Remove(address)) EarBroadcaster.Announce(null);
                 ServiceLog.Info("aap", $"AirPods {address} déconnectés (raison 0x{reason:X2})");
                 break;
             case AapOpened(var address) when _sessions.TryGetValue(address, out Session? s):
@@ -94,7 +98,11 @@ internal sealed class AapProbe : IDisposable
                 s.Due = DateTime.UtcNow + ReplyTimeout;
                 break;
             case AapClosed(var address, var reason):
-                if (_sessions.Remove(address)) ServiceLog.Info("aap", $"canal AAP fermé : {reason}");
+                if (_sessions.Remove(address))
+                {
+                    ServiceLog.Info("aap", $"canal AAP fermé : {reason}");
+                    EarBroadcaster.Announce(null);
+                }
                 break;
             case AapReceived(var address, var packet) when _sessions.TryGetValue(address, out Session? s):
                 Received(address, s, packet);
@@ -114,6 +122,7 @@ internal sealed class AapProbe : IDisposable
         {
             if (ears != session.LastEars) ServiceLog.Info("aap", $"oreilles (0x06) : {ears}");
             session.LastEars = ears;
+            if (ToReading(ears) is { } reading) EarBroadcaster.Announce(reading);
             return;
         }
         if (BatteryReport.Parse(packet) is { Count: > 0 } levels)
@@ -128,6 +137,24 @@ internal sealed class AapProbe : IDisposable
         if (seen <= LoggedPerOpcode)
             ServiceLog.Info("aap", opcode == 0xFFFF ? $"message sans en-tête AAP ({packet.Length} octets)" : $"message 0x{opcode:X2} ({packet.Length} octets)");
     }
+
+    /// <summary>
+    /// L'état des oreilles pour l'icône. « En mouvement » n'est pas transmis : l'état d'avant tient jusqu'au suivant,
+    /// comme dans WPods (null = rien à publier).
+    /// </summary>
+    internal static Reading? ToReading(EarState ears) =>
+        ears.Primary == BudPlace.Moving || ears.Secondary == BudPlace.Moving
+            ? null
+            : new Reading(ToPlace(ears.Primary), ToPlace(ears.Secondary));
+
+    private static Place ToPlace(BudPlace place) => place switch
+    {
+        BudPlace.InEar => Place.InEar,
+        BudPlace.OutOfEar => Place.OutOfEar,
+        BudPlace.InCase => Place.InCase,
+        BudPlace.Disconnected => Place.Disconnected,
+        _ => Place.Unknown,
+    };
 
     private void Tick(DateTime now)
     {

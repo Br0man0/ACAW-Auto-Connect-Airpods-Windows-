@@ -17,4 +17,7 @@ public enum SwitchCommand
 
     /// <summary>Rétablir la sortie coupée par <see cref="MuteSpeakers"/>.</summary>
     UnmuteSpeakers,
+
+    /// <summary>Relancer les lecteurs mis en pause par le retrait d'un écouteur (écouteur remis, ADR-0003 W3).</summary>
+    ResumeMedia,
 }

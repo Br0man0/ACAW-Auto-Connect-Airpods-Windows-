@@ -8,6 +8,7 @@ using Acaw.Core.Switching;
 using Acaw.Panel;
 using Acaw.Windows;
 using Acaw.Windows.Audio;
+using Acaw.Windows.Ears;
 using Acaw.Windows.Ble;
 using Acaw.Windows.Bluetooth;
 using Microsoft.Win32;
@@ -61,6 +62,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly RegisteredWaitHandle _quitWait;
     private AcawHost? _subscribedHost; // l'hôte dont on écoute les changements d'état
     private int _lockedRetries;         // essais successifs sur un fichier verrouillé
+    private readonly ServiceEarSensor _ears = new();  // W3 : les oreilles, lues sur le tuyau du service ACAW
+    private readonly bool _earServiceInstalled = ServiceEarSensor.ServiceInstalled;
     private readonly HashSet<string> _handsFreeChecked = new(StringComparer.OrdinalIgnoreCase); // paires déjà vérifiées
 
     public TrayApp()
@@ -77,7 +80,10 @@ internal sealed class TrayApp : ApplicationContext
         _startupOn = ReadStartup();
 
         _coordinator = new ConfigCoordinator(new FileConfigSource(ConfigStore.DefaultPath), new WindowsHeadsetCatalog(),
-                                             new AdaptersFactory(), FileLog.Write);
+                                             new AdaptersFactory(_ears), FileLog.Write);
+        // Un seul capteur pour toute la vie de l'icône : il survit aux changements de configuration (hôte recréé).
+        _ears.Changed += () => _ui.BeginInvoke(Render);
+        _ears.Start();
         _coordinator.Changed += OnCoordinatorChanged;
         _coordinator.Notice += message => ShowBalloon("ACAW", message, ToolTipIcon.Info);
         BuildMenu();
@@ -124,6 +130,7 @@ internal sealed class TrayApp : ApplicationContext
             _radioRecheck.Dispose();
             _radio.Dispose();
             _coordinator.Dispose();
+            _ears.Dispose(); // après les hôtes, qui s'en désabonnent
             _icon.Visible = false;
             _icon.Dispose();
             _menu.Dispose();
@@ -191,6 +198,7 @@ internal sealed class TrayApp : ApplicationContext
         _panel.StartupToggled += on => Safely(() => SetStartup(on));
         _panel.HeadsetChosen += headset => Safely(() => _coordinator.Choose(headset));
         _panel.LanguageChosen += language => Safely(() => _coordinator.SetLanguage(language));
+        _panel.PauseOnRemovalToggled += on => Safely(() => { _coordinator.SetPauseOnRemoval(on); Render(); });
         _panel.NoiseChosen += _ => { }; // contrôle du bruit : arrive avec le canal AAP du service (W2)
         _panel.BluetoothClicked += () => Safely(() => OpenShell("ms-settings:bluetooth"));
         _panel.OpenLogClicked += () => Safely(OpenLog);
@@ -361,6 +369,10 @@ internal sealed class TrayApp : ApplicationContext
             Language = LanguageSetting(config?.Language),
             BluetoothOff = BluetoothStatus.ShowOffScreen(_radio.State, _radioMissingSince, DateTimeOffset.UtcNow),
             BluetoothTurningOn = _bluetoothTurningOn,
+            EarServiceInstalled = _earServiceInstalled || _ears.Connected,
+            EarServiceConnected = _ears.Connected,
+            Ears = _ears.Current,
+            PauseOnRemoval = config?.PauseOnRemoval ?? true,
         });
 
         _status.Text = model.StatusText;
@@ -507,12 +519,12 @@ internal sealed class TrayApp : ApplicationContext
         Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
 
     /// <summary>Crée les branchements Windows et l'hôte pour une configuration (port du coordinateur).</summary>
-    private sealed class AdaptersFactory : IAcawServiceFactory
+    private sealed class AdaptersFactory(ServiceEarSensor ears) : IAcawServiceFactory
     {
         // Les objets COM de Windows doivent être créés hors du thread de l'interface (STA) :
         // l'hôte les utilisera depuis ses propres threads (MTA). Task.Run s'en charge.
         public IAcawService Create(AcawConfig config) =>
-            Task.Run(() => Adapters.CreateAsync(config)).GetAwaiter().GetResult();
+            Task.Run(() => Adapters.CreateAsync(config, ears)).GetAwaiter().GetResult();
     }
 
     /// <summary>Les branchements Windows et l'hôte, créés et libérés ensemble.</summary>
@@ -520,7 +532,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         public AcawHost Host { get; } = host;
 
-        public static async Task<Adapters> CreateAsync(AcawConfig config)
+        public static async Task<Adapters> CreateAsync(AcawConfig config, IEarSensor ears)
         {
             var headset = new WindowsHeadset(config.Mac!);
             var media = await MediaSessions.CreateAsync();
@@ -528,7 +540,8 @@ internal sealed class TrayApp : ApplicationContext
             var speakers = new SpeakerMute();
             var link = new WindowsRadioLink(config.Mac!); // bascule suivie (R7) : lu par l'hôte à son démarrage
             var host = new AcawHost(config, headset, media, new AudioMeter(), speakers, radar,
-                                    TimeProvider.System, FileLog.Write, link);
+                                    TimeProvider.System, FileLog.Write, link, ears);
+            // Le capteur des oreilles n'est pas à lui : il est partagé par les hôtes successifs (TrayApp le libère).
             return new Adapters(host, speakers, [host, radar, media, headset, link]);
         }
 

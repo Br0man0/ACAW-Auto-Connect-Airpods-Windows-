@@ -1,3 +1,4 @@
+using Acaw.Core.Ears;
 using Acaw.Core.Switching;
 
 namespace Acaw.Core.Panel;
@@ -55,6 +56,18 @@ public sealed record PanelInput
 
     /// <summary>Le rallumage du Bluetooth demandé par le bouton est en cours.</summary>
     public bool BluetoothTurningOn { get; init; }
+
+    /// <summary>W3 : le service ACAW est installé (sinon le panneau ne parle pas des oreilles).</summary>
+    public bool EarServiceInstalled { get; init; }
+
+    /// <summary>W3 : l'icône est branchée au tuyau du service.</summary>
+    public bool EarServiceConnected { get; init; }
+
+    /// <summary>W3 : l'état des oreilles, null = inconnu.</summary>
+    public EarReading? Ears { get; init; }
+
+    /// <summary>W3 : la case « Pause au retrait d'un écouteur ».</summary>
+    public bool PauseOnRemoval { get; init; } = true;
 }
 
 /// <summary>
@@ -94,6 +107,12 @@ public sealed record PanelModel
 
     /// <summary>Le bouton « Activer le Bluetooth » attend la réponse de Windows : grisé, « Activation… ».</summary>
     public required bool BluetoothTurningOn { get; init; }
+
+    /// <summary>W3 : la ligne des oreilles sous l'état, ou null (service ACAW pas installé, ou rien à dire).</summary>
+    public required string? EarsText { get; init; }
+
+    /// <summary>W3 : la case « Pause au retrait d'un écouteur » (Paramètres supplémentaires).</summary>
+    public required bool PauseOnRemoval { get; init; }
 
     public static PanelModel From(PanelInput input)
     {
@@ -144,6 +163,19 @@ public sealed record PanelModel
                       : NoiseModes.FullName(noise),
             Language = input.Language,
             BluetoothTurningOn = bluetoothOff && input.BluetoothTurningOn,
+            EarsText = bluetoothOff ? null : Ears(input),
+            PauseOnRemoval = input.PauseOnRemoval,
         };
+    }
+
+    // Sans service ACAW, pas de ligne du tout ; service arrêté : on le dit ; AirPods ailleurs (canal AAP fermé) : rien,
+    // l'état au-dessus le dit déjà.
+    private static string? Ears(PanelInput input)
+    {
+        if (!input.EarServiceInstalled) return null;
+        if (!input.EarServiceConnected) return Lang.Pick("Écouteurs : inconnu (service ACAW arrêté)", "Earbuds: unknown (ACAW service stopped)");
+        if (input.Ears is not { } ears) return null;
+        string text = ears.Describe();
+        return char.ToUpperInvariant(text[0]) + text[1..];
     }
 }

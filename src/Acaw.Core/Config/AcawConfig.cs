@@ -20,6 +20,12 @@ public sealed record AcawConfig
     public bool AutoSwitch { get; init; } = true;
 
     /// <summary>
+    /// Pause au retrait d'un écouteur (W3, avec le service ACAW) : retirer un écouteur met la lecture en pause, le remettre
+    /// la relance. Case des Paramètres supplémentaires, active par défaut.
+    /// </summary>
+    public bool PauseOnRemoval { get; init; } = true;
+
+    /// <summary>
     /// L'utilisateur a choisi d'activer le micro des AirPods (profil mains libres) depuis ACAW : les bascules
     /// sont lentes, mais c'est voulu, donc pas d'avertissement « bascules lentes » au démarrage.
     /// </summary>

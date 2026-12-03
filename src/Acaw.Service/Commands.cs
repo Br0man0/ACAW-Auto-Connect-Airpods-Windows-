@@ -63,7 +63,18 @@ internal static class Commands
     public static int RunConsole(CancellationToken cancel)
     {
         Console.WriteLine("Relais en marche. Ctrl+C pour arrêter et rendre l'adaptateur à son pilote d'origine.");
-        return RelaySession.RunConsole(cancel);
+        // Comme le service : les oreilles sont publiées pour l'icône pendant l'essai.
+        using var ears = new EarBroadcaster();
+        EarBroadcaster.Shared = ears;
+        ears.Start();
+        try
+        {
+            return RelaySession.RunConsole(cancel);
+        }
+        finally
+        {
+            EarBroadcaster.Shared = null;
+        }
     }
 
     /// <summary>

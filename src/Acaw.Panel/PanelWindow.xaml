@@ -162,6 +162,36 @@
       </Setter>
     </Style>
 
+    <!-- Interrupteur des Paramètres de Windows 11 (pause au retrait) : pilule et rond, accentuée quand activée. -->
+    <Style x:Key="Switch" TargetType="ToggleButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="20" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="Track" CornerRadius="10" BorderThickness="1" Background="Transparent"
+                    BorderBrush="{DynamicResource TextSecondary}">
+              <Ellipse x:Name="Knob" Width="12" Height="12" Margin="4,0" HorizontalAlignment="Left"
+                       Fill="{DynamicResource TextSecondary}" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="{DynamicResource Accent}" />
+                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource OnAccent}" />
+                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Track" Property="Opacity" Value="0.5" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <!-- Ligne cliquable sur fond de carte (AirPods pilotés, Paramètres supplémentaires…). -->
     <Style x:Key="RowButton" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
@@ -347,6 +377,9 @@
                 <TextBlock x:Name="StatusLine" Grid.Column="1" Margin="6,0,0,0" FontSize="13" TextWrapping="Wrap"
                            Foreground="{DynamicResource TextSecondary}" />
               </Grid>
+              <!-- W3 : les oreilles, vues par le service ACAW (caché sans service). -->
+              <TextBlock x:Name="EarsLine" Margin="14,2,0,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
+                         Foreground="{DynamicResource TextSecondary}" />
             </StackPanel>
           </Grid>
 
@@ -473,6 +506,21 @@
                   <RadioButton x:Name="LangEnglish" Style="{StaticResource LangSegment}" Content="EN" />
                 </StackPanel>
               </Border>
+            </Grid>
+          </Border>
+
+          <!-- W3 : pause au retrait d'un écouteur (avec le service ACAW). -->
+          <Border Style="{StaticResource Card}" Margin="12,8,12,0" MinHeight="52" Padding="14,6">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                <TextBlock x:Name="EarPauseLabel" TextWrapping="Wrap" />
+                <TextBlock x:Name="EarPauseSub" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" />
+              </StackPanel>
+              <ToggleButton x:Name="EarPauseSwitch" Grid.Column="1" Style="{StaticResource Switch}" VerticalAlignment="Center" />
             </Grid>
           </Border>
 

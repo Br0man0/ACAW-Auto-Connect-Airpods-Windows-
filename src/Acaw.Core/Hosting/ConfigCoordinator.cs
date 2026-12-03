@@ -176,6 +176,14 @@ public sealed class ConfigCoordinator(IConfigSource source, IHeadsetCatalog cata
         TrySave(ReadForUpdate() with { AutoSwitch = on });
     }
 
+    /// <summary>La case « Pause au retrait d'un écouteur » (W3) : appliquée à l'hôte et enregistrée, sans le recréer.</summary>
+    public void SetPauseOnRemoval(bool on)
+    {
+        _service?.Host.SetPauseOnRemoval(on);
+        if (Config is not null) Config = Config with { PauseOnRemoval = on }; // avant l'écriture, comme SetAutoSwitch
+        TrySave(ReadForUpdate() with { PauseOnRemoval = on });
+    }
+
     /// <summary>
     /// L'utilisateur active ou retire le micro des AirPods depuis ACAW : le choix est retenu (pas d'avertissement
     /// « bascules lentes » s'il l'a voulu). Sans effet sur l'hôte, qui ne s'en sert pas.
@@ -213,7 +221,8 @@ public sealed class ConfigCoordinator(IConfigSource source, IHeadsetCatalog cata
                 Config = next;
                 return;
             case ConfigChange.AutoSwitch:
-                _service!.Host.SetAutoSwitch(next.AutoSwitch);
+                if (Config!.AutoSwitch != next.AutoSwitch) _service!.Host.SetAutoSwitch(next.AutoSwitch);
+                if (Config.PauseOnRemoval != next.PauseOnRemoval) _service!.Host.SetPauseOnRemoval(next.PauseOnRemoval);
                 Config = next;
                 Changed?.Invoke();
                 return;

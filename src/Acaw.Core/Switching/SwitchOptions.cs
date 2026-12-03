@@ -55,4 +55,11 @@ public sealed record SwitchOptions
 
     /// <summary>Pendant la fenêtre de démarrage, délai avant de rendre des AirPods connectés sans qu'on les demande.</summary>
     public TimeSpan StartupReleaseDelay { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Juste après une pause due au retrait d'un écouteur, certains lecteurs disent « lecture » une fraction de seconde
+    /// avant « pause » (Apple Music : 60 ms, journal du 2026-12-03). Pendant ce temps-là, une lecture signalée est cet
+    /// écho, pas une relance à la main : la pause due aux oreilles est gardée.
+    /// </summary>
+    public TimeSpan EarPauseEcho { get; init; } = TimeSpan.FromSeconds(1);
 }

@@ -57,3 +57,12 @@ public sealed record Tick : SwitchEvent;
 /// s'appliquent tout de suite à l'état du moment.
 /// </summary>
 public sealed record AutomaticChanged(bool On) : SwitchEvent;
+
+/// <summary>
+/// L'état des oreilles a changé (service ACAW, canal AAP). null = inconnu : service arrêté, canal fermé, AirPods
+/// ailleurs. Règles P, R8, reprise et R9 (ADR-0003, mise à jour W3).
+/// </summary>
+public sealed record EarsChanged(Acaw.Core.Ears.EarReading? Reading) : SwitchEvent;
+
+/// <summary>La case « Pause au retrait d'un écouteur » change.</summary>
+public sealed record PauseOnRemovalChanged(bool On) : SwitchEvent;

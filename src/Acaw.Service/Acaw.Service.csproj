@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Acaw.Bluetooth\Acaw.Bluetooth.csproj" />
+    <!-- W3 : le contrat du tuyau des oreilles (EarLine), partagé avec l'icône -->
+    <ProjectReference Include="..\Acaw.Core\Acaw.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>

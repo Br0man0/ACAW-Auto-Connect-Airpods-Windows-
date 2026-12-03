@@ -39,8 +39,26 @@ public interface IMediaPort
 
     event Action<bool>? PlayingChanged;
 
-    /// <summary>Met en pause tous les lecteurs en lecture (règle R6).</summary>
+    /// <summary>Met en pause tous les lecteurs en lecture (règle R6), et retient lesquels pour <see cref="ResumePaused"/>.</summary>
     void PauseAll();
+
+    /// <summary>
+    /// Relance les lecteurs que le dernier <see cref="PauseAll"/> a mis en pause, et seulement eux (W3 : écouteur remis).
+    /// Un lecteur fermé depuis, ou relancé à la main, est ignoré.
+    /// </summary>
+    void ResumePaused();
+}
+
+/// <summary>
+/// Les oreilles, vues par le service ACAW (canal AAP, W3). <see cref="Current"/> vaut null quand on ne sait pas :
+/// service absent ou arrêté, canal AAP fermé, AirPods ailleurs.
+/// </summary>
+public interface IEarSensor
+{
+    Acaw.Core.Ears.EarReading? Current { get; }
+
+    /// <summary>Levé à chaque changement de <see cref="Current"/>, depuis n'importe quel thread.</summary>
+    event Action? Changed;
 }
 
 /// <summary>Le volume crête du son des applications, hors sons système.</summary>

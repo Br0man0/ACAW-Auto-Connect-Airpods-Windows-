@@ -10,6 +10,7 @@ using Acaw.Core.Config;
 using Acaw.Core.Hosting;
 using Acaw.Windows.Ble;
 using Acaw.Windows.Bluetooth;
+using Acaw.Windows.Ears;
 
 Console.OutputEncoding = Encoding.UTF8;
 
@@ -384,6 +385,13 @@ int Status()
         ? Lang.Pick("Profil mains libres : ACTIF → bascules lentes (10 s). Pour le retirer : panneau d'ACAW (clic sur l'icône) → tuile Micro, ou « acaw handsfree off »",
                     "Hands-free profile: ON → slow switching (10 s). To turn it off: ACAW panel (click the icon) → Mic tile, or \"acaw handsfree off\"")
         : Lang.Pick("Profil mains libres : retiré (bien)", "Hands-free profile: off (good)"));
+    // W3 : les oreilles, lues sur le tuyau du service ACAW (1 s au plus). Sans service installé, pas de ligne.
+    if (ServiceEarSensor.ServiceInstalled)
+    {
+        var ears = ServiceEarSensor.ReadOnce(TimeSpan.FromSeconds(1), out bool reached);
+        Console.WriteLine(!reached ? Lang.Pick("Oreilles : inconnu (service ACAW arrêté)", "Ears: unknown (ACAW service stopped)")
+                                   : $"{Lang.Pick("Oreilles", "Ears")} : {ears?.Describe() ?? Lang.Pick("inconnu (AirPods ailleurs, ou canal AAP fermé)", "unknown (AirPods elsewhere, or AAP channel closed)")}");
+    }
 
     if (config.ModelNumber is not { } model) return 0;
     Console.Write(Lang.Pick("Écoute BLE pendant 5 s… ", "Listening to BLE for 5 s… "));

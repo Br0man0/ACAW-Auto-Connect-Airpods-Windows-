@@ -40,6 +40,7 @@ internal sealed partial class PanelWindow : Window
     public event Action<NoiseMode>? NoiseChosen;
     public event Action<Core.Config.PairedHeadset>? HeadsetChosen;
     public event Action<AppLanguage?>? LanguageChosen;
+    public event Action<bool>? PauseOnRemovalToggled;
     public event Action? BluetoothClicked;
     public event Action? OpenLogClicked;
     public event Action? OpenConfigClicked;
@@ -81,6 +82,7 @@ internal sealed partial class PanelWindow : Window
         LangWindows.Click += (_, _) => LanguageChosen?.Invoke(null);
         LangFrench.Click += (_, _) => LanguageChosen?.Invoke(AppLanguage.French);
         LangEnglish.Click += (_, _) => LanguageChosen?.Invoke(AppLanguage.English);
+        EarPauseSwitch.Click += (_, _) => PauseOnRemovalToggled?.Invoke(EarPauseSwitch.IsChecked == true);
 
         // Une exception dans un clic (ou dans ce que le clic appelle) remonterait jusqu'à la boucle de messages et
         // arrêterait acaw-tray : elle est signalée, et l'application continue.
@@ -125,6 +127,9 @@ internal sealed partial class PanelWindow : Window
         StateDot.Fill = foreground;
         TitleText.Text = model.Title;
         StatusLine.Text = model.StatusText;
+        EarsLine.Text = model.EarsText ?? "";
+        EarsLine.Visibility = model.EarsText is null ? Visibility.Collapsed : Visibility.Visible;
+        EarPauseSwitch.IsChecked = model.PauseOnRemoval;
 
         TakeButton.IsEnabled = model.CanTake;
         ReleaseButton.IsEnabled = model.CanRelease;
@@ -282,7 +287,7 @@ internal sealed partial class PanelWindow : Window
         AutomationProperties.SetName(Capsule, NoiseTitle.Text);
         HeadsetsRowTitle.Text = Lang.Pick("AirPods pilotés", "Controlled AirPods");
         SettingsRowTitle.Text = Lang.Pick("Paramètres supplémentaires", "More settings");
-        SettingsRowSub.Text = Lang.Pick("Langue, configuration…", "Language, configuration…");
+        SettingsRowSub.Text = Lang.Pick("Langue, pause au retrait, configuration…", "Language, pause on removal, configuration…");
 
         HeadsetsTitle.Text = HeadsetsRowTitle.Text;
         HeadsetsNote.Text = Lang.Pick("Seuls les AirPods déjà couplés à Windows apparaissent ici. Pour en ajouter, passe par les paramètres Bluetooth.",
@@ -292,6 +297,9 @@ internal sealed partial class PanelWindow : Window
         SettingsTitle.Text = SettingsRowTitle.Text;
         GeneralHeader.Text = Lang.Pick("Général", "General");
         LanguageLabel.Text = Lang.Pick("Langue", "Language");
+        EarPauseLabel.Text = Lang.Pick("Pause au retrait d'un écouteur", "Pause when an earbud is removed");
+        EarPauseSub.Text = Lang.Pick("Reprend quand tu le remets. Avec le service ACAW.", "Resumes when you put it back. Needs the ACAW service.");
+        AutomationProperties.SetName(EarPauseSwitch, EarPauseLabel.Text);
         AdvancedHeader.Text = Lang.Pick("Avancé", "Advanced");
         ConfigRowText.Text = Lang.Pick("Ouvrir le fichier de configuration", "Open the configuration file");
 

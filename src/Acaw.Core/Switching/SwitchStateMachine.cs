@@ -1,3 +1,5 @@
+using Acaw.Core.Ears;
+
 namespace Acaw.Core.Switching;
 
 /// <summary>
@@ -10,7 +12,7 @@ namespace Acaw.Core.Switching;
 /// prend ni ne rend jamais les AirPods d'elle-même ; seuls <see cref="TakeRequested"/> et
 /// <see cref="ReleaseRequested"/> les déplacent. Voir la mise à jour du 2026-11-28 de l'ADR-0003.
 /// </remarks>
-public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time, bool automatic = true)
+public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time, bool automatic = true, bool pauseOnRemoval = true)
 {
     private static readonly SwitchCommand[] None = [];
 
@@ -32,6 +34,10 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
     private bool _linkLost;                // … puis s'est coupée : la bascule a échoué
     private DateTimeOffset? _startedAt;    // dernier démarrage d'ACAW ou sortie de veille (Started)
     private DateTimeOffset? _linkReleaseAt; // liaison radio non demandée dans la fenêtre de démarrage : coupure prévue
+    private bool _pauseOnRemoval = pauseOnRemoval; // case « Pause au retrait d'un écouteur »
+    private int? _ears;                    // écouteurs portés (0, 1, 2), null si inconnu (pas de service)
+    private int? _earPausedFrom;           // pause due aux oreilles : nombre d'écouteurs portés avant le retrait
+    private DateTimeOffset _earPausedAt;
 
     public SwitchState State { get; private set; } = SwitchState.Away;
 
@@ -56,6 +62,8 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
             Tick => OnTick(),
             Started => OnStarted(),
             AutomaticChanged(var on) => OnAutomaticChanged(on),
+            EarsChanged(var reading) => OnEarsChanged(reading),
+            PauseOnRemovalChanged(var on) => OnPauseOnRemovalChanged(on),
             _ => None,
         };
         return ShouldUnmute() ? [.. commands, SwitchCommand.UnmuteSpeakers] : commands;
@@ -70,6 +78,9 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
     {
         if (_playing) return None; // pas une nouvelle lecture : rien à décider (R5)
         _playing = true;
+        // La lecture a repris (écouteur remis, ou relancée à la main) : plus rien à reprendre. Sauf l'écho d'un lecteur
+        // juste après la pause (Apple Music dit « lecture » 60 ms, puis « pause ») : ce n'est pas une relance.
+        if (Now - _earPausedAt > options.EarPauseEcho) _earPausedFrom = null;
         // Règle M : en manuel, un « Amener » reste voulu quoi que fasse la lecture.
         if (_automatic) _held = false;
         _releaseAt = null;         // une reprise annule la relâche programmée
@@ -106,6 +117,13 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
     private IReadOnlyList<SwitchCommand> OnPlaybackStopped(TimeSpan delay)
     {
         _playing = false;
+        // R8 : cette pause vient du retrait d'un écouteur, pas de l'utilisateur. Les AirPods restent sur le PC sans
+        // limite de temps, jusqu'à ce que l'écouteur soit remis (reprise) ou rangé (R9) (choix de Romsy, 2026-12-03).
+        if (EarPauseHolding)
+        {
+            _releaseAt = null;
+            return None;
+        }
         if (delay < _idleDelay) _idleDelay = delay;
         // Règle M : en mode manuel, ni pause ni silence ne rendent les AirPods, et un « Amener » demandé pendant
         // une relâche reste voulu.
@@ -124,6 +142,7 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
     private IReadOnlyList<SwitchCommand> OnReleaseRequested()
     {
         if (State is not (SwitchState.OnWindows or SwitchState.Switching)) return None;
+        _earPausedFrom = null;
         var commands = _playing
             ? new[] { SwitchCommand.PauseMedia, SwitchCommand.Disconnect }
             : [SwitchCommand.Disconnect];
@@ -186,6 +205,7 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
                 // et on coupe le son du PC pour qu'il ne sorte pas des haut-parleurs.
                 State = SwitchState.Lost;
                 _lostAt = Now;
+                _earPausedFrom = null;
                 _releaseAt = null;
                 _held = false;
                 return _playing ? [SwitchCommand.PauseMedia] : None;
@@ -199,6 +219,70 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
             default:
                 return None;
         }
+    }
+
+    // Une pause due aux oreilles est en cours (R8) : les AirPods attendent qu'on remette ou range les écouteurs.
+    private bool EarPauseHolding => _earPausedFrom is not null;
+
+    // Fin de la garde R8 sans lecture (oreilles devenues inconnues, case décochée, reprise sans lecteur à relancer) :
+    // la relâche normale d'après une pause reprend, pour ne pas garder les AirPods sur le PC pour rien.
+    private void EndEarHold()
+    {
+        bool holding = _earPausedFrom is not null;
+        _earPausedFrom = null;
+        if (holding && State == SwitchState.OnWindows && _automatic && !_playing && !_held)
+            _releaseAt = Now + options.PauseDelay;
+    }
+
+    // Règles W3 (ADR-0003) : pause au retrait (P), reprise à la remise, rangés dans le boîtier → rendus (R9).
+    private IReadOnlyList<SwitchCommand> OnEarsChanged(EarReading? reading)
+    {
+        int? before = _ears;
+        if (reading is null)
+        {
+            // Plus de nouvelles (service arrêté, canal fermé) : rien ne se décide sur un état inconnu.
+            _ears = null;
+            EndEarHold();
+            return None;
+        }
+        int now = reading.InEarCount;
+        _ears = now;
+
+        // R9 : rangés dans le boîtier alors qu'ils sont sur le PC : on les rend tout de suite, en mettant d'abord en
+        // pause (comme R4). Pas en mode manuel (règle M).
+        if (reading.BothInCase && State == SwitchState.OnWindows && _automatic)
+        {
+            _earPausedFrom = null;
+            var commands = _playing ? new[] { SwitchCommand.PauseMedia, SwitchCommand.Disconnect } : [SwitchCommand.Disconnect];
+            _held = false;
+            StartReleasing();
+            return commands;
+        }
+        if (State != SwitchState.OnWindows || before is null || !_pauseOnRemoval) return None;
+
+        // P : un écouteur de moins pendant une lecture → pause, en retenant combien il y en avait.
+        if (now < before && _playing && _earPausedFrom is null)
+        {
+            _earPausedFrom = before;
+            _earPausedAt = Now;
+            return [SwitchCommand.PauseMedia];
+        }
+        // Reprise : revenu au nombre d'avant la pause, dans les 2 min.
+        if (_earPausedFrom is { } from && now >= from && !_playing)
+        {
+            EndEarHold(); // filet : si aucun lecteur ne repart (fermé entre-temps), relâche normale 5 s après
+            return [SwitchCommand.ResumeMedia];
+        }
+        // Remis alors que ça joue déjà (relancé entre-temps) : plus rien à garder.
+        if (_earPausedFrom is { } previous && now >= previous) EndEarHold();
+        return None;
+    }
+
+    private IReadOnlyList<SwitchCommand> OnPauseOnRemovalChanged(bool on)
+    {
+        _pauseOnRemoval = on;
+        if (!on) EndEarHold();
+        return None;
     }
 
     private IReadOnlyList<SwitchCommand> OnTick()
@@ -340,7 +424,8 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
             return None;
         }
         _held = false; // « gardés à la main » ne vaut qu'en manuel : la bascule normale reprend la main
-        if (State == SwitchState.OnWindows && !_playing)
+        // Pendant la garde des oreilles (R8), rien à programmer : on attend qu'elles soient remises ou rangées.
+        if (State == SwitchState.OnWindows && !_playing && !EarPauseHolding)
         {
             _releaseAt = Now + options.SilenceDelay;
             return None;

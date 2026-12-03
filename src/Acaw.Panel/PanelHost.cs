@@ -36,6 +36,8 @@ public sealed class PanelHost : IDisposable
     public event Action<PairedHeadset>? HeadsetChosen;
     /// <summary>null = suivre la langue de Windows.</summary>
     public event Action<AppLanguage?>? LanguageChosen;
+    /// <summary>W3 : la case « Pause au retrait d'un écouteur » (Paramètres supplémentaires).</summary>
+    public event Action<bool>? PauseOnRemovalToggled;
     public event Action? BluetoothClicked;
     public event Action? OpenLogClicked;
     public event Action? OpenConfigClicked;
@@ -94,6 +96,7 @@ public sealed class PanelHost : IDisposable
         window.NoiseChosen += mode => NoiseChosen?.Invoke(mode);
         window.HeadsetChosen += headset => HeadsetChosen?.Invoke(headset);
         window.LanguageChosen += language => LanguageChosen?.Invoke(language);
+        window.PauseOnRemovalToggled += on => PauseOnRemovalToggled?.Invoke(on);
         // Ces trois-là ouvrent une autre fenêtre : le panneau se range, comme les volets de Windows.
         window.BluetoothClicked += () => { Hide(); BluetoothClicked?.Invoke(); };
         window.OpenLogClicked += () => { Hide(); OpenLogClicked?.Invoke(); };
