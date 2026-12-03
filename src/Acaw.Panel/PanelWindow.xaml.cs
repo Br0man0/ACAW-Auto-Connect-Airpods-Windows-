@@ -28,6 +28,8 @@ internal sealed partial class PanelWindow : Window
     private bool _dark;
     private bool _translucent; // fond acrylique accepté par Windows
     private nint _hwnd;
+    private ScreenRect? _bounds;  // écran et zone de travail de la dernière ouverture, pour recaler le panneau
+    private ScreenRect? _work;
     private bool _closing;     // fermeture définitive (arrêt d'ACAW) : sinon, fermer = cacher
 
     public event Action? TakeClicked;
@@ -42,6 +44,8 @@ internal sealed partial class PanelWindow : Window
     public event Action? OpenLogClicked;
     public event Action? OpenConfigClicked;
     public event Action? QuitClicked;
+    /// <summary>Le bouton « Activer le Bluetooth » de la page Bluetooth coupé.</summary>
+    public event Action? EnableBluetoothClicked;
     /// <summary>La fenêtre veut se cacher (clic ailleurs, Échap, Alt+F4).</summary>
     public event Action? HideRequested;
     /// <summary>Une erreur imprévue pendant un clic : signalée (pour le journal) au lieu d'arrêter acaw-tray.</summary>
@@ -73,6 +77,7 @@ internal sealed partial class PanelWindow : Window
         LogButton.Click += (_, _) => OpenLogClicked?.Invoke();
         ConfigRow.Click += (_, _) => OpenConfigClicked?.Invoke();
         QuitButton.Click += (_, _) => QuitClicked?.Invoke();
+        EnableBluetoothButton.Click += (_, _) => EnableBluetoothClicked?.Invoke();
         LangWindows.Click += (_, _) => LanguageChosen?.Invoke(null);
         LangFrench.Click += (_, _) => LanguageChosen?.Invoke(AppLanguage.French);
         LangEnglish.Click += (_, _) => LanguageChosen?.Invoke(AppLanguage.English);
@@ -93,6 +98,10 @@ internal sealed partial class PanelWindow : Window
             HideRequested?.Invoke();
         };
         SourceInitialized += OnSourceInitialized;
+        SizeChanged += (_, e) =>
+        {
+            if (e.HeightChanged && IsVisible) Place();
+        };
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         ApplyTexts();
@@ -135,6 +144,13 @@ internal sealed partial class PanelWindow : Window
         NoiseHint.Text = model.NoiseHint;
         HeadsetsRowSub.Text = model.Title;
 
+        // Bluetooth coupé : la page du message et du bouton, seule ; tout le reste (pages, lignes, pied) est caché.
+        bool off = model.Kind == StatusKind.BluetoothOff;
+        BluetoothOffPage.Visibility = off ? Visibility.Visible : Visibility.Collapsed;
+        PagesHost.Visibility = off ? Visibility.Collapsed : Visibility.Visible;
+        Footer.Visibility = off ? Visibility.Collapsed : Visibility.Visible;
+        EnableBluetoothButton.IsEnabled = !model.BluetoothTurningOn;
+
         LangWindows.IsChecked = model.Language is null;
         LangFrench.IsChecked = model.Language == AppLanguage.French;
         LangEnglish.IsChecked = model.Language == AppLanguage.English;
@@ -161,16 +177,28 @@ internal sealed partial class PanelWindow : Window
         MaxHeight = Math.Max(200, work.Height - 2 * PanelPlacement.Margin);
         UpdateLayout();
 
-        var place = PanelPlacement.Compute(bounds, work, ActualWidth, ActualHeight);
-        Left = place.X;
-        Top = place.Y;
+        _bounds = bounds;
+        _work = work;
+        Place();
+        // Pas de focus donné par programme : WPF dessinerait le contour du focus clavier sur un bouton (cadre blanc mal
+        // placé quand le panneau change de taille, constaté le 2026-12-03). Tab le donne au premier bouton.
         Activate();
-        TakeButton.Focus();
 
         double from = PanelPlacement.EdgeOf(bounds, work) == TaskbarEdge.Top ? -12 : 12;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         RootMove.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(from, 0, Appear) { EasingFunction = ease });
         Root.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, Appear) { EasingFunction = ease });
+    }
+
+    // Colle le panneau au coin de la zone de travail, du côté de la barre des tâches. Rappelé à chaque changement de
+    // hauteur (sous-page, page « Bluetooth désactivé ») : sans cela, la fenêtre garde son haut et déborde sous la barre
+    // ou flotte au-dessus (constaté le 2026-12-03).
+    private void Place()
+    {
+        if (_bounds is not { } bounds || _work is not { } work) return;
+        var place = PanelPlacement.Compute(bounds, work, ActualWidth, ActualHeight);
+        Left = place.X;
+        Top = place.Y;
     }
 
     private static ScreenRect ToDip(System.Drawing.Rectangle r, DpiScale dpi) =>
@@ -267,6 +295,11 @@ internal sealed partial class PanelWindow : Window
         AdvancedHeader.Text = Lang.Pick("Avancé", "Advanced");
         ConfigRowText.Text = Lang.Pick("Ouvrir le fichier de configuration", "Open the configuration file");
 
+        BluetoothOffTitle.Text = Lang.Pick("Bluetooth désactivé", "Bluetooth is off");
+        BluetoothOffText.Text = Lang.Pick("Veuillez activer le Bluetooth pour faire marcher l'application.",
+                                          "Please turn on Bluetooth for the app to work.");
+        EnableBluetoothButton.Content = _model?.BluetoothTurningOn == true ? Lang.Pick("Activation…", "Turning on…")
+                                                                          : Lang.Pick("Activer le Bluetooth", "Turn on Bluetooth");
         VersionText.Text = $"ACAW {AppInfo.Version}";
         Describe(LogButton, Lang.Pick("Ouvrir le journal", "Open the log"));
         Describe(BluetoothButton, BluetoothRowText.Text);

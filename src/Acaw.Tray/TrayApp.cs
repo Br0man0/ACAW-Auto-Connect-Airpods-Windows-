@@ -45,6 +45,11 @@ internal sealed class TrayApp : ApplicationContext
     private bool _micBusy;               // activation ou retrait du micro en cours (~3 s)
     private bool _micTurningOn;          // pendant _micBusy : activation (true) ou retrait (false)
     private bool _startupOn;             // raccourci de démarrage présent (relu à chaque ouverture du panneau)
+    private readonly WindowsBluetoothRadio _radio;          // l'interrupteur Bluetooth de Windows (créé après _ui)
+    private RadioPower _lastRadio = RadioPower.Missing;    // dernier état connu, pour le journal
+    private DateTimeOffset? _radioMissingSince;         // plus de radio depuis… (changement d'adaptateur, ou absente)
+    private bool _bluetoothTurningOn;                   // « Activer le Bluetooth » attend la réponse de Windows
+    private readonly Timer _radioRecheck = new() { Interval = (int)BluetoothStatus.MissingGrace.TotalMilliseconds + 500 };
     private Action? _balloonAction;      // ce que fait un clic sur la notification affichée
     private readonly Control _ui = new(); // sert à revenir sur le thread de l'interface depuis l'hôte ou le fichier
     private readonly StartupShortcut _startupShortcut = StartupShortcut.ForCurrentUser(Application.ExecutablePath);
@@ -62,6 +67,13 @@ internal sealed class TrayApp : ApplicationContext
     {
         _ui.CreateControl();
         _panel = new PanelHost(Headsets);
+        _radio = new WindowsBluetoothRadio(); // après _ui : ses événements y sont ramenés
+        _radio.StateChanged += () => _ui.BeginInvoke(OnRadioChanged);
+        _radioRecheck.Tick += (_, _) => { _radioRecheck.Stop(); Render(); }; // 15 s sans radio : l'écran peut s'afficher
+        // État de départ : la radio est relue en arrière-plan, « absente » en attendant. Si elle l'est vraiment, aucun
+        // événement ne suivra : le minuteur affichera l'écran 15 s plus tard. (Pas de Render ici : rien n'est encore prêt.)
+        _radioMissingSince = DateTimeOffset.UtcNow;
+        _radioRecheck.Start();
         _startupOn = ReadStartup();
 
         _coordinator = new ConfigCoordinator(new FileConfigSource(ConfigStore.DefaultPath), new WindowsHeadsetCatalog(),
@@ -109,6 +121,8 @@ internal sealed class TrayApp : ApplicationContext
             _retry.Dispose();
             _lockedRetry.Dispose();
             _panel.Dispose();
+            _radioRecheck.Dispose();
+            _radio.Dispose();
             _coordinator.Dispose();
             _icon.Visible = false;
             _icon.Dispose();
@@ -182,6 +196,7 @@ internal sealed class TrayApp : ApplicationContext
         _panel.OpenLogClicked += () => Safely(OpenLog);
         _panel.OpenConfigClicked += () => Safely(OpenConfig);
         _panel.QuitClicked += ExitThread;
+        _panel.EnableBluetoothClicked += () => Safely(TurnOnBluetooth);
     }
 
     // Les textes fixes du menu, dans la langue en cours. Ceux qui dépendent de l'état sont refaits par Render.
@@ -344,11 +359,13 @@ internal sealed class TrayApp : ApplicationContext
             StartupOn = _startupOn,
             NoiseSupported = false, // canal AAP du service : phase W2
             Language = LanguageSetting(config?.Language),
+            BluetoothOff = BluetoothStatus.ShowOffScreen(_radio.State, _radioMissingSince, DateTimeOffset.UtcNow),
+            BluetoothTurningOn = _bluetoothTurningOn,
         });
 
         _status.Text = model.StatusText;
         _icon.Text = model.StatusText.Length <= 127 ? model.StatusText : model.StatusText[..127]; // limite de Windows
-        _icon.Icon = host is null ? TrayIcons.Unavailable : TrayIcons.For(host.State, auto);
+        _icon.Icon = host is null || model.Kind == StatusKind.BluetoothOff ? TrayIcons.Unavailable : TrayIcons.For(host.State, auto);
         _take.Enabled = model.CanTake;
         _release.Enabled = model.CanRelease;
         _panel.Update(model);
@@ -361,6 +378,46 @@ internal sealed class TrayApp : ApplicationContext
         "en" => AppLanguage.English,
         _ => null,
     };
+
+    // L'interrupteur Bluetooth de Windows a changé (ou la radio est apparue, a disparu) : journal, puis affichage.
+    private void OnRadioChanged()
+    {
+        RadioPower power = _radio.State;
+        if (power == RadioPower.Missing) _radioMissingSince ??= DateTimeOffset.UtcNow;
+        else _radioMissingSince = null;
+        if (power == RadioPower.Missing) _radioRecheck.Start(); // l'écran ne s'affiche qu'après 15 s sans radio
+        if (power != _lastRadio && power != RadioPower.Missing)
+            FileLog.Write(power == RadioPower.Off ? Lang.Pick("Bluetooth désactivé dans Windows", "Bluetooth turned off in Windows")
+                                                  : Lang.Pick("Bluetooth activé", "Bluetooth turned on"));
+        // Bluetooth rallumé : Windows va reconnecter les AirPods tout seul. Comme au démarrage, ACAW les rend 2 s après si
+        // rien ne joue (sinon ils restaient 30 s, constaté le 2026-12-03).
+        if (power == RadioPower.On && _lastRadio == RadioPower.Off) _coordinator.Host?.OnBluetoothTurnedOn();
+        if (power != RadioPower.Missing) _lastRadio = power;
+        Render();
+    }
+
+    // « Activer le Bluetooth » : comme l'interrupteur des paramètres rapides. Si Windows refuse (ou qu'il n'y a aucune
+    // radio à rallumer), les Paramètres Bluetooth s'ouvrent.
+    private void TurnOnBluetooth()
+    {
+        if (_bluetoothTurningOn) return;
+        _bluetoothTurningOn = true;
+        Render();
+        FileLog.Write(Lang.Pick("Activation du Bluetooth demandée depuis le panneau", "Bluetooth turn-on requested from the panel"));
+        _radio.TurnOnAsync().ContinueWith(task => _ui.BeginInvoke(() =>
+        {
+            _bluetoothTurningOn = false;
+            bool ok = task.Status == TaskStatus.RanToCompletion && task.Result;
+            if (!ok)
+            {
+                FileLog.Write(Lang.Pick("Windows n'a pas rallumé le Bluetooth : ouverture des Paramètres", "Windows did not turn Bluetooth on: opening Settings"));
+                ShowBalloon("ACAW", Lang.Pick("Windows n'a pas pu rallumer le Bluetooth (mode Avion ?). Active-le dans les Paramètres qui viennent de s'ouvrir.",
+                                              "Windows could not turn Bluetooth on (airplane mode?). Turn it on in the Settings that just opened."), ToolTipIcon.Warning);
+                Safely(() => OpenShell("ms-settings:bluetooth"));
+            }
+            Render();
+        }));
+    }
 
     private void SetAutoSwitch(bool on)
     {

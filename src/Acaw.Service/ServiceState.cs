@@ -54,6 +54,20 @@ internal static class ServiceState
         }
     }
 
+    /// <summary>
+    /// L'interrupteur du proxy HCI (phase W2) : true = le service ouvre le canal AAP des AirPods ; false (ou absent) =
+    /// relais transparent, comme en W1. Changé par <c>acaw-service --aap on|off</c>, lu au début de chaque session.
+    /// </summary>
+    public static bool AapEnabled
+    {
+        get => Registry.LocalMachine.OpenSubKey(KeyPath)?.GetValue("AapEnabled") is 1;
+        set
+        {
+            using RegistryKey key = Registry.LocalMachine.CreateSubKey(KeyPath);
+            key.SetValue("AapEnabled", value ? 1 : 0, RegistryValueKind.DWord);
+        }
+    }
+
     private static void Save(string[] instances)
     {
         using RegistryKey key = Registry.LocalMachine.CreateSubKey(KeyPath);

@@ -302,7 +302,22 @@
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
-    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Focusable="False">
+    <!-- ========== Bluetooth coupé : cette page seule, rien d'autre (choix de Romsy, 2026-12-03) ========== -->
+    <StackPanel x:Name="BluetoothOffPage" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed" Margin="24,28,24,24">
+      <Grid Width="64" Height="64" HorizontalAlignment="Center">
+        <Ellipse Fill="{DynamicResource CapsuleBg}" />
+        <TextBlock Style="{StaticResource Icon}" FontSize="28" Text="&#xE702;" Foreground="{DynamicResource TextSecondary}" />
+        <Line X1="20" Y1="44" X2="44" Y2="20" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+              Stroke="{DynamicResource TextSecondary}" />
+      </Grid>
+      <TextBlock x:Name="BluetoothOffTitle" FontSize="18" FontWeight="SemiBold" Margin="0,16,0,0"
+                 HorizontalAlignment="Center" TextAlignment="Center" />
+      <TextBlock x:Name="BluetoothOffText" Style="{StaticResource Secondary}" FontSize="13" Margin="0,6,0,0"
+                 HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+      <Button x:Name="EnableBluetoothButton" Style="{StaticResource AccentButton}" Margin="0,20,0,0" />
+    </StackPanel>
+
+    <ScrollViewer x:Name="PagesHost" Grid.Row="0" VerticalScrollBarVisibility="Auto" Focusable="False">
       <Grid>
         <!-- ========== Page principale ========== -->
         <StackPanel x:Name="MainPage">
@@ -479,7 +494,7 @@
     </ScrollViewer>
 
     <!-- ========== Pied du panneau ========== -->
-    <Border Grid.Row="1" Background="{DynamicResource FooterBg}" BorderBrush="{DynamicResource CardBorder}"
+    <Border x:Name="Footer" Grid.Row="1" Background="{DynamicResource FooterBg}" BorderBrush="{DynamicResource CardBorder}"
             BorderThickness="0,1,0,0" Padding="12,6">
       <Grid>
         <Grid.ColumnDefinitions>

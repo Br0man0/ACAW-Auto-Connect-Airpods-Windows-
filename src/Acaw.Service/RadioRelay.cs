@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.Sockets;
+using Acaw.Bluetooth.Proxy;
 using Acaw.Bluetooth.Takeover;
 using Acaw.Bluetooth.Usb;
 using Acaw.Bluetooth.UsbIp;
@@ -56,10 +57,16 @@ internal sealed class RadioRelay : IDisposable
         public bool Running { get; set; }
         public bool Completed { get; set; }
         public bool Cancelled { get; set; }
+        /// <summary>Proxy : ce que la lecture a pris dans la file de Windows (remis si elle est annulée).</summary>
+        public PacketQueue.Taken? Taken { get; set; }
     }
 
-    public RadioRelay(TcpClient client, WinUsbDevice device, string serial, byte serialIndex, CommandWatch? commandWatch = null)
+    private readonly HciProxy? _proxy;
+
+    public RadioRelay(TcpClient client, WinUsbDevice device, string serial, byte serialIndex, CommandWatch? commandWatch = null,
+                      HciProxy? proxy = null)
     {
+        _proxy = proxy;
         _client = client;
         _stream = client.GetStream();
         _device = device;
@@ -203,7 +210,8 @@ internal sealed class RadioRelay : IDisposable
             if (urb.Cancelled)
             {
                 // L'annulation a déjà répondu. Des données lues malgré tout iront à la lecture suivante.
-                if (urb.Pipe != 0 && urb.Submit.Header.In && inData.Length > 0) _leftovers[urb.Pipe] = inData;
+                if (urb.Taken is { } taken) _proxy!.PutBack(urb.Pipe, taken);
+                else if (urb.Pipe != 0 && urb.Submit.Header.In && inData.Length > 0) _leftovers[urb.Pipe] = inData;
             }
             else
             {
@@ -255,6 +263,15 @@ internal sealed class RadioRelay : IDisposable
     private (int Status, int Actual, byte[] Data) Read(Urb urb)
     {
         byte pipe = urb.Pipe;
+        if (_proxy is not null && _proxy.Handles(pipe))
+        {
+            (int readError, PacketQueue.Taken? taken) = _proxy.Read(pipe, urb.Submit.Header.BufferLength, () => urb.Cancelled || _endReason is not null);
+            if (readError != 0) return (Fail(readError, $"lecture 0x{pipe:X2}", urb), 0, []);
+            if (taken is null) return (UsbIpFrames.ECONNRESET, 0, []); // annulée en attendant : aucune réponse ne partira
+            urb.Taken = taken;
+            if (pipe == _eventsPipe) _commandWatch?.OnEvent();
+            return (0, taken.Data.Length, taken.Data);
+        }
         var buffer = new byte[urb.Submit.Header.BufferLength];
         if (_leftovers.TryRemove(pipe, out byte[]? kept))
         {
@@ -270,7 +287,9 @@ internal sealed class RadioRelay : IDisposable
 
     private (int Status, int Actual, byte[] Data) Write(Urb urb)
     {
-        int error = _device.Write(urb.Pipe, urb.Submit.OutData, out uint got);
+        int error = _proxy is not null && _proxy.Handles(urb.Pipe)
+            ? _proxy.WriteFromWindows(urb.Submit.OutData, () => urb.Cancelled || _endReason is not null, out uint got)
+            : _device.Write(urb.Pipe, urb.Submit.OutData, out got);
         return error != 0 ? (Fail(error, $"écriture 0x{urb.Pipe:X2}", urb), 0, []) : (0, (int)got, []);
     }
 
@@ -312,7 +331,11 @@ internal sealed class RadioRelay : IDisposable
                 LogControl($"CLEAR_FEATURE(HALT) 0x{request.Index:X2}");
                 return (0, 0, []);
         }
-        if (kind == ControlKind.HciCommand) _commandWatch?.OnCommandSent();
+        if (kind == ControlKind.HciCommand)
+        {
+            _commandWatch?.OnCommandSent();
+            _proxy?.OnCommand(urb.Submit.OutData);
+        }
         byte[] buffer = request.In ? new byte[wanted] : urb.Submit.OutData;
         int status = _device.Control(request, buffer, out uint got);
         if (status != 0)

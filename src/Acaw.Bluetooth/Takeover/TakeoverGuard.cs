@@ -58,6 +58,13 @@ public sealed class TakeoverGuard(TimeProvider time)
         return !replugAfterResume && RecordFailure();
     }
 
+    /// <summary>
+    /// Une session courte ou ratée est-elle excusée (pas comptée) ? Oui après un réveil (rebranchement voulu), et oui
+    /// quand l'adaptateur n'est plus là : couper le Bluetooth de Windows ou passer en mode Avion retire l'adaptateur Intel
+    /// du bus USB (constaté le 2026-12-02 : trois essais sur un adaptateur absent avaient déclenché le garde-fou).
+    /// </summary>
+    public static bool Excused(bool afterResume, bool adapterPresent) => afterResume || !adapterPresent;
+
     /// <summary>Oublie tous les échecs (l'utilisateur redemande une prise en main).</summary>
     public void Reset() => _failures.Clear();
 

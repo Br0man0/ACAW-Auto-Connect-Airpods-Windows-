@@ -111,7 +111,7 @@ internal static class ServiceSetup
         }
     }
 
-    private static int Restart() => Stop() == 0 ? Start() : 1;
+    public static int Restart() => Stop() == 0 ? Start() : 1;
 
     private static int Stop()
     {

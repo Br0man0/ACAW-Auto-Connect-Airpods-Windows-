@@ -100,3 +100,28 @@ public interface IAirPodsRadar
 
     void Stop();
 }
+
+/// <summary>L'interrupteur Bluetooth de Windows (paramètres rapides), vu par l'icône.</summary>
+public enum RadioPower
+{
+    /// <summary>Bluetooth allumé.</summary>
+    On,
+
+    /// <summary>Bluetooth coupé dans Windows (ou mode Avion).</summary>
+    Off,
+
+    /// <summary>Aucune radio Bluetooth : adaptateur en train de changer de pilote, ou absent.</summary>
+    Missing,
+}
+
+/// <summary>La radio Bluetooth du PC : son état, et de quoi la rallumer.</summary>
+public interface IBluetoothRadio
+{
+    RadioPower State { get; }
+
+    /// <summary>Levé quand l'état change (ou que la radio apparaît, disparaît), depuis un thread de Windows.</summary>
+    event Action? StateChanged;
+
+    /// <summary>Rallume le Bluetooth, comme l'interrupteur des paramètres rapides. false si Windows a refusé.</summary>
+    Task<bool> TurnOnAsync();
+}

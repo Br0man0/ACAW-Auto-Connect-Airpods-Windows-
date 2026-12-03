@@ -13,6 +13,8 @@ public enum StatusKind
     Away,
     /// <summary>Gris clair : ACAW ne peut pas fonctionner (non configuré, AirPods introuvables…).</summary>
     Unavailable,
+    /// <summary>Bluetooth coupé dans Windows : le panneau ne montre que le message et le bouton pour le rallumer.</summary>
+    BluetoothOff,
 }
 
 /// <summary>Ce que l'application sait au moment d'afficher le panneau. Tout est relu par l'interface, rien n'est décidé.</summary>
@@ -47,6 +49,12 @@ public sealed record PanelInput
 
     /// <summary>La langue choisie dans config.json, ou null pour suivre celle de Windows.</summary>
     public AppLanguage? Language { get; init; }
+
+    /// <summary>Bluetooth coupé dans Windows (voir <see cref="BluetoothStatus"/>) : rien ne peut marcher.</summary>
+    public bool BluetoothOff { get; init; }
+
+    /// <summary>Le rallumage du Bluetooth demandé par le bouton est en cours.</summary>
+    public bool BluetoothTurningOn { get; init; }
 }
 
 /// <summary>
@@ -84,23 +92,29 @@ public sealed record PanelModel
     /// <summary>La langue choisie (Paramètres supplémentaires), null = celle de Windows.</summary>
     public required AppLanguage? Language { get; init; }
 
+    /// <summary>Le bouton « Activer le Bluetooth » attend la réponse de Windows : grisé, « Activation… ».</summary>
+    public required bool BluetoothTurningOn { get; init; }
+
     public static PanelModel From(PanelInput input)
     {
-        bool running = input.State is not null;
+        bool bluetoothOff = input.BluetoothOff;
+        // Bluetooth coupé : ACAW ne peut rien faire, comme s'il ne tournait pas (tout est grisé).
+        bool running = input.State is not null && !bluetoothOff;
         var state = input.State ?? SwitchState.Away;
         bool onPc = running && state == SwitchState.OnWindows;
         var noise = input.Noise ?? NoiseMode.NoiseCancellation;
 
         return new PanelModel
         {
-            Kind = !running ? StatusKind.Unavailable : state switch
+            Kind = bluetoothOff ? StatusKind.BluetoothOff : !running ? StatusKind.Unavailable : state switch
             {
                 SwitchState.OnWindows => StatusKind.OnPc,
                 SwitchState.Switching or SwitchState.Releasing => StatusKind.Busy,
                 _ => StatusKind.Away,
             },
             Title = input.HeadsetName ?? "AirPods",
-            StatusText = running ? Switching.StatusText.Describe(state, input.AutoSwitch)
+            StatusText = bluetoothOff ? Lang.Pick("Bluetooth désactivé", "Bluetooth is off")
+                       : running ? Switching.StatusText.Describe(state, input.AutoSwitch)
                                  : input.Problem ?? Lang.Pick("Non configuré", "Not configured"),
             // Mêmes règles que l'ancien menu : on peut amener des AirPods ailleurs, perdus ou en cours de relâche,
             // et rendre des AirPods présents ou en cours d'arrivée.
@@ -129,6 +143,7 @@ public sealed record PanelModel
                       : !onPc ? Lang.Pick("Quand les AirPods sont sur ce PC", "When the AirPods are on this PC")
                       : NoiseModes.FullName(noise),
             Language = input.Language,
+            BluetoothTurningOn = bluetoothOff && input.BluetoothTurningOn,
         };
     }
 }

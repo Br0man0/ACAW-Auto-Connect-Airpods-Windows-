@@ -27,6 +27,7 @@ internal static class RelaySession
         WinUsbDevice device = AdapterTakeover.Take(radio, end)
                               ?? throw new InvalidOperationException("prise en main de l'adaptateur impossible");
         RadioRelay? relay = null;
+        HciProxy? proxy = null;
         string busId = server.NextBusId();
         int virtualPort = 0;
         bool detached = false;
@@ -52,7 +53,17 @@ internal static class RelaySession
                                                  device.ConfigurationDescriptor, device.Speed);
             (TcpClient client, virtualPort) = server.AttachAsync(busId, info, end).GetAwaiter().GetResult();
             ServiceLog.Info("session", $"adaptateur virtuel branché (port {virtualPort} d'usbip-win2, série {serial}, {device.Speed})");
-            lock (gate) relay = new RadioRelay(client, device, serial, serialIndex, commandWatch);
+            // Phase W2 : le proxy HCI (canal AAP des AirPods) seulement si l'interrupteur est sur « on ».
+            if (ServiceState.AapEnabled && device.Configuration.FindHciPipes() is { } hci)
+            {
+                proxy = new HciProxy(device, hci.Events, hci.AclIn, hci.AclOut);
+                ServiceLog.Info("proxy", "proxy HCI actif : le canal AAP s'ouvrira à la connexion des AirPods");
+            }
+            else
+            {
+                ServiceLog.Info("proxy", "relais transparent (proxy HCI arrêté : acaw-service --aap on pour l'activer)");
+            }
+            lock (gate) relay = new RadioRelay(client, device, serial, serialIndex, commandWatch, proxy);
             // À la fin demandée : débrancher d'abord (usbip-win2 retire l'adaptateur virtuel proprement), puis fermer.
             using CancellationTokenRegistration stop = end.Register(() =>
             {
@@ -70,6 +81,7 @@ internal static class RelaySession
             lock (gate)
             {
                 relay?.Dispose();
+                proxy?.Dispose(); // après le relais (plus aucune lecture), avant l'adaptateur (son fil d'envoi s'arrête)
                 device.Dispose();
             }
             if (!Volatile.Read(ref detached)) UsbIpServer.Detach(virtualPort);

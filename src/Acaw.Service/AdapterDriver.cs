@@ -36,6 +36,9 @@ internal static unsafe class AdapterDriver
     private static readonly Guid RadioInterface = new("0850302A-B344-4FDA-9BE9-90576B8D46F0");
     // Classe d'installation « périphériques USB » : celle de WinUSB (GUID_DEVCLASS_USBDEVICE).
     private static readonly Guid UsbDeviceClass = new("88BAE032-5A81-49F0-BC3D-A4FF138216D6");
+    // Interface « périphérique USB » (GUID_DEVINTERFACE_USB_DEVICE) : publiée tant que le périphérique fonctionne, c'est par
+    // elle que WinUSB l'ouvre.
+    private static readonly Guid UsbDeviceInterface = new("A5DCBF10-6530-11D2-901F-00C04FB951ED");
     // Interface publiée par chaque hub USB (GUID_DEVINTERFACE_USB_HUB).
     private static readonly Guid HubInterface = new("F18A0E88-C30C-11D0-8815-00A0C906BED8");
 
@@ -75,6 +78,13 @@ internal static unsafe class AdapterDriver
         }
         return null;
     }
+
+    /// <summary>
+    /// true si le périphérique peut être ouvert : branché, et son interface USB publiée. Quand on coupe le Bluetooth dans
+    /// Windows (ou le mode Avion), la puce Intel s'éteint : Windows la garde dans sa liste, mais elle n'est plus utilisable
+    /// (ouverture refusée, erreur 2 ; constaté le 2026-12-02).
+    /// </summary>
+    public static bool IsUsable(string instanceId) => IsPresent(instanceId) && InterfacePaths(UsbDeviceInterface, instanceId).Count > 0;
 
     /// <summary>true si le périphérique est branché (présent pour Windows).</summary>
     public static bool IsPresent(string instanceId) => Locate(instanceId, CM_LOCATE_DEVNODE_FLAGS.CM_LOCATE_DEVNODE_NORMAL) is not null;

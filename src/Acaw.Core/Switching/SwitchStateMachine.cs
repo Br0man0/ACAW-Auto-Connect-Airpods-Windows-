@@ -31,6 +31,7 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
     private bool _linkCameUp;              // la liaison s'est établie pendant cette bascule
     private bool _linkLost;                // … puis s'est coupée : la bascule a échoué
     private DateTimeOffset? _startedAt;    // dernier démarrage d'ACAW ou sortie de veille (Started)
+    private DateTimeOffset? _linkReleaseAt; // liaison radio non demandée dans la fenêtre de démarrage : coupure prévue
 
     public SwitchState State { get; private set; } = SwitchState.Away;
 
@@ -223,6 +224,10 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
                 _retakeAfterRelease = false;
                 _releaseAt = !_automatic || _playing || _held ? null : Now + options.SilenceDelay; // règle M : pas de nouvel essai
                 return None;
+            case SwitchState.Away when _linkReleaseAt is { } cut && Now >= cut:
+                _linkReleaseAt = null;
+                // Toujours ailleurs, liaison toujours là, toujours rien qui joue : on la coupe (règle S).
+                return _link == true && _automatic && !_playing && !_held ? [SwitchCommand.Disconnect] : None;
             case SwitchState.OnWindows when _releaseAt is { } at && Now >= at:
                 StartReleasing();
                 return [SwitchCommand.Disconnect];
@@ -247,6 +252,12 @@ public sealed class SwitchStateMachine(SwitchOptions options, TimeProvider time,
     {
         bool? previous = _link;
         _link = up;
+        // Règle S (2026-12-03) : au démarrage, au réveil ou au rallumage du Bluetooth, Windows reconnecte de lui-même les
+        // AirPods. La liaison radio arrive 20 à 25 s avant la sortie audio (EndpointConnected) : attendre celle-ci les
+        // laissait ~27 s sur le PC. Personne ne les a demandés et rien ne joue : on coupe la liaison 2 s après.
+        if (up != true) _linkReleaseAt = null;
+        else if (previous != true && State == SwitchState.Away && _automatic && !_playing && !_held && InStartupWindow)
+            _linkReleaseAt = Now + options.StartupReleaseDelay;
         if (State != SwitchState.Switching || up == previous) return None;
         if (up == true) _linkCameUp = true;
         else if (up == false)

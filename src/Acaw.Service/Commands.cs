@@ -10,6 +10,7 @@ internal static class Commands
     {
         Console.WriteLine($"Service ACAW : {ServiceSetup.Describe()}");
         Console.WriteLine($"Garde-fou : {(ServiceState.GuardTripped ? "DÉCLENCHÉ (acaw-service --retry pour reprendre)" : "non")}");
+        Console.WriteLine($"Proxy HCI (canal AAP) : {(ServiceState.AapEnabled ? "activé" : "arrêté (relais transparent)")}");
         string? radio = AdapterDriver.Find(out AdapterDriver.NotFoundReason reason);
         Console.WriteLine(radio is null ? $"Adaptateur : aucun ({Explain(reason)})" : $"Adaptateur : {radio}");
         if (radio is not null)
@@ -63,6 +64,31 @@ internal static class Commands
     {
         Console.WriteLine("Relais en marche. Ctrl+C pour arrêter et rendre l'adaptateur à son pilote d'origine.");
         return RelaySession.RunConsole(cancel);
+    }
+
+    /// <summary>
+    /// L'interrupteur du proxy HCI (phase W2) : <c>on</c>, <c>off</c>, ou rien pour l'état. Si le service tourne, il est
+    /// relancé pour appliquer le choix (le Bluetooth se coupe ~10 s).
+    /// </summary>
+    public static int Aap(string? choice)
+    {
+        if (choice is not ("on" or "off"))
+        {
+            Console.WriteLine($"Proxy HCI (canal AAP) : {(ServiceState.AapEnabled ? "activé" : "arrêté")}. Utilisation : acaw-service --aap on | off");
+            return choice is null or "status" ? 0 : 2;
+        }
+        bool on = choice == "on";
+        if (ServiceState.AapEnabled == on)
+        {
+            Console.WriteLine(on ? "Proxy HCI déjà activé : rien à changer." : "Proxy HCI déjà arrêté : rien à changer.");
+            return 0;
+        }
+        ServiceState.AapEnabled = on;
+        ServiceLog.Info("service", on ? "proxy HCI activé (--aap on)" : "proxy HCI arrêté (--aap off)");
+        Console.WriteLine(on ? "Proxy HCI activé." : "Proxy HCI arrêté : relais transparent.");
+        if (ServiceSetup.Describe() != "en marche") return 0;
+        Console.WriteLine("Redémarrage du service pour l'appliquer (le Bluetooth revient en ~10 s)…");
+        return ServiceSetup.Restart();
     }
 
     /// <summary>Secours : rend leur pilote d'origine à toutes les instances passées sur WinUSB.</summary>

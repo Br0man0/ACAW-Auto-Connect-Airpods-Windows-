@@ -32,6 +32,14 @@ public sealed class AcawHost : IDisposable
     public static readonly TimeSpan MaxProfileChange = TimeSpan.FromSeconds(30);
 
     private static readonly TimeSpan RadarRetryDelay = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Sans aucune annonce BLE des AirPods pendant ce temps, l'écoute est relancée par précaution. Quand l'adaptateur
+    /// Bluetooth disparaît puis revient (service ACAW relancé, adaptateur rebranché), l'écoute de Windows peut mourir
+    /// sans prévenir : constaté le 2026-12-01, plus aucune prise automatique jusqu'au redémarrage d'ACAW. AirPods
+    /// rangés, la relance ne coûte rien.
+    /// </summary>
+    public static readonly TimeSpan RadarSilenceRestart = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan SeenThrottle = TimeSpan.FromSeconds(1);
 
     private readonly Channel<Input> _inputs = Channel.CreateUnbounded<Input>(new() { SingleReader = true });
@@ -56,6 +64,8 @@ public sealed class AcawHost : IDisposable
     private bool _profileChanging;           // bascule du profil mains libres en cours : coupures ignorées
     private DateTimeOffset? _profileSettleAt; // fin de la bascule : relecture du casque
     private DateTimeOffset? _radarRetryAt;   // redémarrage programmé de l'écoute BLE
+    private DateTimeOffset _radarHeardAt;    // dernière annonce BLE reçue, ou dernier (re)démarrage de l'écoute
+    private bool _silenceRestartLogged;      // relance « par silence » notée une fois, jusqu'à la prochaine annonce
     private DateTimeOffset _nextHeadsetCheck; // prochaine relecture de sécurité de l'état du casque
     private long _lastSeenPost;              // anti-inondation des annonces BLE (horodatage)
     private volatile int _state = (int)SwitchState.Away;
@@ -106,6 +116,13 @@ public sealed class AcawHost : IDisposable
 
     /// <summary>À appeler au réveil de la veille : tout est relu et l'écoute BLE relancée (risque R6).</summary>
     public void OnResumed() => Enqueue(new Sync());
+
+    /// <summary>
+    /// Le Bluetooth de Windows vient d'être rallumé : Windows reconnecte de lui-même les AirPods, même si rien ne joue.
+    /// Comme au démarrage, une connexion que personne n'a demandée est rendue au bout de 2 s (fenêtre de démarrage), et
+    /// l'écoute BLE est relancée (demande de Romsy, 2026-12-03 : sans cela, ils restaient 30 s sur le PC).
+    /// </summary>
+    public void OnBluetoothTurnedOn() => Enqueue(new Sync());
 
     /// <summary>
     /// Le profil mains libres va être activé ou retiré : les coupures du casque qui suivent ne sont pas une
@@ -186,6 +203,7 @@ public sealed class AcawHost : IDisposable
                 if (!_machine.InStartupWindow) Feed(_tracker.OnPeak(_meter.ReadPeak()));
                 Feed([new Tick()]);
                 if (_radarRetryAt is { } at && _time.GetUtcNow() >= at) StartRadar();
+                else if (_radarRetryAt is null && _time.GetUtcNow() - _radarHeardAt >= RadarSilenceRestart) RestartSilentRadar();
                 if (_profileSettleAt is { } settled && _time.GetUtcNow() >= settled) EndProfileSuppression();
                 if (_time.GetUtcNow() >= _nextHeadsetCheck) CheckHeadset();
                 break;
@@ -200,6 +218,11 @@ public sealed class AcawHost : IDisposable
                 if (_profileChanging) _profileSettleAt = _time.GetUtcNow() + ProfileSettleDelay;
                 break;
             case Forward(var e):
+                if (e is AirPodsSeen)
+                {
+                    _radarHeardAt = _time.GetUtcNow();
+                    _silenceRestartLogged = false;
+                }
                 Feed([e]);
                 break;
             case MediaChanged:
@@ -318,9 +341,21 @@ public sealed class AcawHost : IDisposable
         }]);
     }
 
+    // Aucune annonce depuis 2 min : AirPods rangés, ou écoute morte sans prévenir. Relancée dans les deux cas, notée une
+    // seule fois tant qu'aucune annonce n'arrive (AirPods rangés pendant des heures : pas une ligne toutes les 2 min).
+    private void RestartSilentRadar()
+    {
+        if (!_silenceRestartLogged)
+            Log(Lang.Pick("Aucune annonce BLE des AirPods depuis 2 min : écoute BLE relancée par précaution",
+                          "No BLE advertisement from the AirPods for 2 min: BLE listening restarted as a precaution"));
+        _silenceRestartLogged = true;
+        StartRadar();
+    }
+
     private void StartRadar()
     {
         _radarRetryAt = null;
+        _radarHeardAt = _time.GetUtcNow();
         try
         {
             _radar.Stop();

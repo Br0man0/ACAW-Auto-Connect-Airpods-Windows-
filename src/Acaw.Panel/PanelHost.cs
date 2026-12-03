@@ -40,6 +40,8 @@ public sealed class PanelHost : IDisposable
     public event Action? OpenLogClicked;
     public event Action? OpenConfigClicked;
     public event Action? QuitClicked;
+    /// <summary>« Activer le Bluetooth » (page affichée quand le Bluetooth de Windows est coupé).</summary>
+    public event Action? EnableBluetoothClicked;
     /// <summary>Une erreur imprévue dans le panneau, à noter au journal (l'application continue).</summary>
     public event Action<Exception>? Error;
 
@@ -97,6 +99,7 @@ public sealed class PanelHost : IDisposable
         window.OpenLogClicked += () => { Hide(); OpenLogClicked?.Invoke(); };
         window.OpenConfigClicked += () => { Hide(); OpenConfigClicked?.Invoke(); };
         window.QuitClicked += () => { Hide(); QuitClicked?.Invoke(); };
+        window.EnableBluetoothClicked += () => EnableBluetoothClicked?.Invoke();
         if (_model is not null) window.Apply(_model);
         return window;
     }

@@ -90,6 +90,8 @@ internal sealed class Supervisor
     {
         CancellationToken stop = _stop.Token;
         bool usbipWarned = false;
+        bool missingNoted = false;
+        bool radioOffNoted = false;
         while (!stop.IsCancellationRequested)
         {
             if (ServiceState.GuardTripped)
@@ -113,9 +115,36 @@ internal sealed class Supervisor
             usbipWarned = false;
             if (AdapterDriver.Find(out AdapterDriver.NotFoundReason reason) is not { } radio)
             {
-                ServiceLog.Warn("service", $"aucun adaptateur à prendre ({reason}) : nouvel essai dans 10 s");
+                // Bluetooth coupé dans Windows : la puce éteinte n'est plus listée. Noté une fois, pas toutes les 10 s.
+                if (!missingNoted) ServiceLog.Warn("service", $"aucun adaptateur à prendre ({reason}) : Bluetooth coupé dans Windows ? nouvel essai toutes les 10 s");
+                missingNoted = true;
                 if (stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(10))) break;
                 continue;
+            }
+            missingNoted = false;
+            // Bluetooth coupé dans Windows ou mode Avion : la puce Intel s'éteint et ne s'ouvre plus. Seul son pilote d'origine
+            // sait la rallumer : on la lui rend (sans garde-fou), et on la reprendra quand Windows aura rallumé la radio.
+            if (!AdapterDriver.IsUsable(radio))
+            {
+                if (!radioOffNoted)
+                {
+                    ServiceLog.Info("service", "adaptateur éteint (Bluetooth coupé dans Windows, mode Avion ?) : rendu à Windows, repris quand le Bluetooth sera rallumé");
+                    if (AdapterDriver.IsOnWinUsb(radio)) AdapterTakeover.GiveBackAll();
+                }
+                radioOffNoted = true;
+                if (stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(5))) break;
+                continue;
+            }
+            if (radioOffNoted)
+            {
+                // Rendu à Windows parce qu'éteint : repris seulement quand sa radio tourne de nouveau.
+                if (!AdapterDriver.IsOnWinUsb(radio) && !AdapterDriver.IsRadioRunning(radio))
+                {
+                    if (stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(5))) break;
+                    continue;
+                }
+                ServiceLog.Info("service", "Bluetooth rallumé : reprise en main de l'adaptateur");
+                radioOffNoted = false;
             }
             RunOneSession(radio, stop);
             if (stop.WaitHandle.WaitOne(BetweenSessions)) break;
@@ -167,8 +196,11 @@ internal sealed class Supervisor
         long resumedTicks = Interlocked.Read(ref _resumedAtTicks);
         DateTimeOffset? resumedAt = resumedTicks == 0 ? null : new DateTimeOffset(resumedTicks, TimeSpan.Zero);
         bool resume = _firmwareReplug || ResumeWindow.Explains(resumedAt, DateTimeOffset.UtcNow);
-        bool giveBack = failedToStart && !resume ? _guard.RecordFailure() : _guard.RecordSessionEnd(start, resume);
+        bool present = AdapterDriver.IsUsable(radio);
+        bool excused = TakeoverGuard.Excused(resume, present);
+        bool giveBack = failedToStart && !excused ? _guard.RecordFailure() : _guard.RecordSessionEnd(start, excused);
         if (resume) ServiceLog.Info("service", "session arrêtée par la veille : pas compté comme un échec");
+        else if (!present) ServiceLog.Info("service", "adaptateur éteint ou disparu (Bluetooth coupé dans Windows, mode Avion ?) : pas compté comme un échec");
         else if (_guard.RecentFailures > 0) ServiceLog.Warn("service", $"échecs récents : {_guard.RecentFailures} sur {TakeoverGuard.MaxFailures} en 10 min");
         if (giveBack)
         {

@@ -13,6 +13,7 @@ using Windows.Win32;
 //   --takeover-test   passe l'adaptateur sur WinUSB, lit ses descripteurs, puis rend le pilote d'origine (W1-2)
 //   --console         relaie l'adaptateur jusqu'à Ctrl+C, puis le rend (W1-3, W1-4 ; service arrêté)
 //   --restore-native  secours : rend leur pilote d'origine à tous les adaptateurs passés sur WinUSB
+//   --aap on|off     proxy HCI (W2) : ouvre le canal AAP des AirPods (on) ou relais transparent (off) ; relance le service
 
 // La voix d'un appel est rythmée à la milliseconde (IsoOutClock) : on demande à Windows des minuteries de 1 ms au
 // lieu de 15,6 ms. Depuis Windows 10 2004, ce réglage ne vaut que pour ce processus.
@@ -24,7 +25,7 @@ if (args.Length == 0 && !Environment.UserInteractive)
     return 0;
 }
 
-string[] commands = ["--status", "--install", "--uninstall", "--retry", "--guard", "--takeover-test", "--console", "--restore-native"];
+string[] commands = ["--status", "--install", "--uninstall", "--retry", "--guard", "--takeover-test", "--console", "--restore-native", "--aap"];
 string command = args.FirstOrDefault() ?? "";
 if (!commands.Contains(command))
 {
@@ -63,6 +64,7 @@ try
         "--guard" => ServiceSetup.Guard(),
         "--takeover-test" => Commands.TakeoverTest(cancel.Token),
         "--console" => Commands.RunConsole(cancel.Token),
+        "--aap" => Commands.Aap(args.ElementAtOrDefault(1)),
         _ => Commands.RestoreNative(),
     };
 }
